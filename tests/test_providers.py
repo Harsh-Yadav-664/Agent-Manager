@@ -392,3 +392,76 @@ def test_antigravity_falls_back_to_agy(monkeypatch):
     )
     usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
     assert usage.source == "agy-cli-usage"
+
+
+def test_antigravity_merges_weekly_buckets_from_quota_summary(isolated_home, monkeypatch):
+    srv = antigravity.LanguageServer(pid=1, csrf_token="t", ports=[5000])
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [srv])
+
+    def fake_post(port, method, csrf, timeout=3.0):
+        if method == "RetrieveUserQuotaSummary":
+            return {
+                "buckets": [
+                    {
+                        "id": "gemini-weekly",
+                        "remainingFraction": 0.3,
+                        "resetTime": "2099-01-05T00:00:00Z",
+                    },
+                    {
+                        "id": "gemini-5h",
+                        "remainingFraction": 0.96,
+                        "resetTime": "2099-01-01T00:00:00Z",
+                    },
+                ]
+            }
+        return {
+            "userStatus": {
+                "cascadeModelConfigData": {
+                    "clientModelConfigs": [
+                        {
+                            "label": "Gemini Flash",
+                            "quotaInfo": {
+                                "remainingFraction": 0.96,
+                                "resetTime": "2099-01-01T00:00:00Z",
+                            },
+                        }
+                    ]
+                }
+            }
+        }
+
+    monkeypatch.setattr(antigravity, "_post", fake_post)
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.budget_window().name == "weekly:gemini-weekly"
+    assert usage.budget_window().used == pytest.approx(0.7)
+    assert usage.details["group_quota"].endswith("RetrieveUserQuotaSummary")
+
+
+def test_antigravity_weekly_from_agy_when_server_lacks_it(isolated_home, monkeypatch):
+    from agent_manager.models import ProviderUsage, Window
+
+    srv = antigravity.LanguageServer(pid=1, csrf_token="t", ports=[5000])
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [srv])
+    monkeypatch.setattr(
+        antigravity,
+        "_post",
+        lambda port, method, csrf, timeout=3.0: (
+            None
+            if method == "RetrieveUserQuotaSummary"
+            else {
+                "clientModelConfigs": [
+                    {"label": "Gemini Flash", "quotaInfo": {"remainingFraction": 0.9}}
+                ]
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        antigravity,
+        "from_agy_cli",
+        lambda at: ProviderUsage(
+            provider="antigravity", windows=[Window(name="weekly:Gemini weekly", used=0.5)]
+        ),
+    )
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.budget_window().used == pytest.approx(0.5)
+    assert usage.details["group_quota"] == "agy-cli-usage"

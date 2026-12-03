@@ -133,3 +133,9 @@ def test_windows_task_xml_catches_up_and_runs_on_battery():
     assert s.find("t:StartWhenAvailable", ns).text == "true"
     assert s.find("t:DisallowStartIfOnBatteries", ns).text == "false"
     assert root.find(".//t:StartBoundary", ns).text.endswith("T09:05:00")
+
+
+def test_mcp_config_keeps_toml_header():
+    res = _invoke("mcp", "config")
+    assert "[mcp_servers.agent-manager]" in res.output
+    assert '"mcpServers"' in res.output

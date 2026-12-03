@@ -271,6 +271,14 @@ def parse_agy_usage(data: Any, at: datetime) -> list[Window]:
     return [w for w in windows if not (w.name in seen or seen.add(w.name))]
 
 
+def _group_windows(windows: list[Window]) -> list[Window]:
+    return [w for w in windows if w.name.startswith(("weekly:", "5h:"))]
+
+
+def has_weekly(usage: ProviderUsage) -> bool:
+    return any(w.name == "weekly" or w.name.startswith("weekly:") for w in usage.windows)
+
+
 def from_agy_cli(at: datetime) -> ProviderUsage | None:
     binary = find_agy()
     if not binary:
@@ -372,13 +380,21 @@ def from_language_server(at: datetime) -> ProviderUsage | None:
                     continue
                 windows, plan = parse_user_status(data, at)
                 if windows:
+                    details: dict[str, Any] = {"token_source": server.source}
+                    # Per-model entries only carry the short window; the group buckets
+                    # (Gemini / Claude+GPT, 5h and weekly) come from the quota summary.
+                    summary = _post(port, "RetrieveUserQuotaSummary", server.csrf_token)
+                    groups = _group_windows(parse_agy_usage(summary, at)) if summary else []
+                    if groups:
+                        windows += groups
+                        details["group_quota"] = "language-server:RetrieveUserQuotaSummary"
                     return ProviderUsage(
                         provider="antigravity",
                         quality=Quality.EXACT,
                         source=f"language-server:{method}",
                         windows=windows,
                         plan_name=plan,
-                        details={"token_source": server.source},
+                        details=details,
                     )
     if tokenless == len(servers):
         raise RuntimeError(
@@ -402,6 +418,25 @@ def collect(name: str, cfg: ProviderConfig) -> ProviderUsage:
             errors.append(f"{label}: {exc}")
         if result is not None:
             break
+    if (
+        result is not None
+        and result.source.startswith("language-server")
+        and not has_weekly(result)
+    ):
+        # Weekly buckets missing from the local server: take them from the official CLI.
+        try:
+            extra = _group_windows(from_agy_cli(at).windows)
+        except Exception as exc:
+            extra = []
+            errors.append(f"agy /usage (weekly buckets): {exc}")
+        if extra:
+            result.windows += extra
+            result.details["group_quota"] = "agy-cli-usage"
+        else:
+            result.details["note"] = (
+                "Antigravity's weekly limit was not readable; planning against per-model "
+                "5-hour windows. Install the agy CLI for weekly buckets."
+            )
     if result is None:
         result = manual.from_manual(name, cfg)
     if result is None:

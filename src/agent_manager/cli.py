@@ -472,15 +472,18 @@ def mcp_run(ctx: typer.Context) -> None:
 @mcp_app.command("config")
 def mcp_config() -> None:
     """Print an MCP server config snippet for Claude Code, Codex, Antigravity, etc."""
+    agm = Path(sys.executable).with_name("agm.exe" if sys.platform == "win32" else "agm")
+    exe = Path(sys.executable).as_posix()
+    # Plain print: rich would treat [mcp_servers.agent-manager] as a style tag and drop it.
     print(integrations.mcp_config_snippet())
-    console.print(
-        "\n[dim]Claude Code: claude mcp add agent-manager -- "
-        f"{sys.executable} -m agent_manager mcp\n"
-        "Codex: add to ~/.codex/config.toml:\n"
+    print(
+        "\nClaude Code:\n"
+        f'  claude mcp add --scope user agent-manager -- "{agm}" mcp\n'
+        "\nCodex (~/.codex/config.toml):\n"
         "  [mcp_servers.agent-manager]\n"
-        f'  command = "{Path(sys.executable).as_posix()}"\n'
+        f'  command = "{exe}"\n'
         '  args = ["-m", "agent_manager", "mcp"]\n'
-        "Antigravity: paste the JSON above into its MCP settings (mcp_config.json).[/dim]"
+        "\nAntigravity: paste the JSON above into its MCP settings (mcp_config.json)."
     )
 
 
