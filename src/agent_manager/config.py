@@ -1,0 +1,214 @@
+"""User configuration (config.yaml) with safe defaults."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, field_validator
+
+from agent_manager import paths
+from agent_manager.models import ProviderKind
+
+
+class ProviderConfig(BaseModel):
+    enabled: bool = True
+    kind: ProviderKind = "subscription"
+    display_name: str | None = None
+    # tier -> model name/alias shown in the plan and used in launch hints
+    models: dict[str, str] = Field(default_factory=dict)
+    # launch hint, {model} is replaced, e.g. "claude --model {model}"
+    launch: str | None = None
+    # subscription-only
+    allow_oauth_probe: bool = False  # Claude: opt-in, see docs/DATA_SOURCES.md
+    capacity_tokens_weekly: float | None = None  # calibrated automatically
+    # api-only
+    monthly_budget_usd: float | None = None
+    admin_key_env: str | None = None
+    # planning
+    share_pct: float = 100.0  # share of this provider's budget the planner may use
+
+    @field_validator("models")
+    @classmethod
+    def _tiers(cls, v: dict[str, str]) -> dict[str, str]:
+        return {k.lower(): s for k, s in v.items()}
+
+
+class WeekConfig(BaseModel):
+    reserve_pct: float = 10.0  # kept free for unplanned work
+    excluded_pct: float = 0.0  # never planned (chat, experiments, ...)
+    pacing: bool = True  # spread budget evenly across the days left
+    use_it_or_lose_it_hours: float = 36.0
+    short_window_hot_pct: float = 85.0  # 5h window above this -> prefer other agents now
+
+
+class ProjectConfig(BaseModel):
+    cap_pct: float | None = None  # max share of any provider's window
+    priority_boost: int = 0  # subtract from task priority (P2 -> P1 with boost 1)
+    repo: str | None = None
+    preferred_agents: list[str] = Field(default_factory=list)
+    paused: bool = False
+
+
+class CostsConfig(BaseModel):
+    # Fraction of a subscription's weekly window a task uses at mid tier.
+    subscription: dict[str, float] = Field(
+        default_factory=lambda: {"S": 0.02, "M": 0.06, "L": 0.15, "XL": 0.30}
+    )
+    # USD per task at mid tier for API providers.
+    api_usd: dict[str, float] = Field(
+        default_factory=lambda: {"S": 0.5, "M": 2.0, "L": 6.0, "XL": 15.0}
+    )
+    tier_multiplier: dict[str, float] = Field(
+        default_factory=lambda: {"low": 0.35, "mid": 1.0, "high": 1.8}
+    )
+
+
+class Config(BaseModel):
+    version: int = 1
+    planner: Literal["deadline-first"] = "deadline-first"
+    week: WeekConfig = Field(default_factory=WeekConfig)
+    providers: dict[str, ProviderConfig] = Field(default_factory=dict)
+    projects: dict[str, ProjectConfig] = Field(default_factory=dict)
+    costs: CostsConfig = Field(default_factory=CostsConfig)
+
+    def enabled_providers(self) -> dict[str, ProviderConfig]:
+        return {k: v for k, v in self.providers.items() if v.enabled}
+
+    def project(self, name: str) -> ProjectConfig:
+        return self.projects.get(name, ProjectConfig())
+
+
+DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
+    "claude": ProviderConfig(
+        display_name="Claude (Code + chat)",
+        models={"high": "opus", "mid": "sonnet", "low": "haiku"},
+        launch="claude --model {model}",
+    ),
+    "codex": ProviderConfig(
+        display_name="Codex",
+        models={"high": "high", "mid": "medium", "low": "low"},
+        launch='codex -c model_reasoning_effort="{model}"',
+    ),
+    "antigravity": ProviderConfig(
+        display_name="Antigravity",
+        models={"high": "Gemini Pro (High)", "mid": "Gemini Pro (Low)", "low": "Gemini Flash"},
+    ),
+    "anthropic-api": ProviderConfig(
+        enabled=False,
+        kind="api",
+        display_name="Anthropic API",
+        models={"high": "claude-opus-5-5", "mid": "claude-sonnet-5-5", "low": "claude-haiku-5-5"},
+        monthly_budget_usd=50.0,
+        admin_key_env="ANTHROPIC_ADMIN_KEY",
+    ),
+    "openai-api": ProviderConfig(
+        enabled=False,
+        kind="api",
+        display_name="OpenAI API",
+        models={"high": "your-large-model", "mid": "your-mid-model", "low": "your-small-model"},
+        monthly_budget_usd=50.0,
+        admin_key_env="OPENAI_ADMIN_KEY",
+    ),
+}
+
+
+def default_config() -> Config:
+    return Config(providers={k: v.model_copy(deep=True) for k, v in DEFAULT_PROVIDERS.items()})
+
+
+DEFAULT_CONFIG_YAML = """\
+# Agent Manager configuration. Docs: https://github.com/Harsh-Yadav-664/Agent-Manager
+version: 1
+
+week:
+  reserve_pct: 10          # % of every budget kept free for unplanned work
+  excluded_pct: 0          # % the planner never touches (e.g. everyday chat)
+  pacing: true             # spread the remaining budget across the days left
+  use_it_or_lose_it_hours: 36
+  short_window_hot_pct: 85 # 5-hour window above this -> route new work elsewhere
+
+providers:
+  claude:
+    enabled: true
+    models: {high: opus, mid: sonnet, low: haiku}
+    launch: "claude --model {model}"
+    allow_oauth_probe: false   # opt-in, read docs/DATA_SOURCES.md first
+  codex:
+    enabled: true
+    models: {high: high, mid: medium, low: low}   # reasoning effort
+    launch: 'codex -c model_reasoning_effort="{model}"'
+  antigravity:
+    enabled: true
+    models: {high: "Gemini Pro (High)", mid: "Gemini Pro (Low)", low: "Gemini Flash"}
+  anthropic-api:
+    enabled: false
+    kind: api
+    monthly_budget_usd: 50
+    admin_key_env: ANTHROPIC_ADMIN_KEY
+    models: {high: claude-opus-5-5, mid: claude-sonnet-5-5, low: claude-haiku-5-5}
+  openai-api:
+    enabled: false
+    kind: api
+    monthly_budget_usd: 50
+    admin_key_env: OPENAI_ADMIN_KEY
+    models: {high: your-large-model, mid: your-mid-model, low: your-small-model}
+
+# Per-project rules. cap_pct = max share of any agent's window this project may use.
+projects: {}
+#  kaggle:
+#    cap_pct: 40
+#    repo: "D:/CODE/kaggle-comp"
+#    preferred_agents: [codex, antigravity]
+#  assignments:
+#    priority_boost: 1
+
+costs:
+  subscription: {S: 0.02, M: 0.06, L: 0.15, XL: 0.30}  # share of a weekly window at mid tier
+  api_usd: {S: 0.5, M: 2, L: 6, XL: 15}                # USD per task at mid tier
+  tier_multiplier: {low: 0.35, mid: 1.0, high: 1.8}
+"""
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or paths.config_file()
+    cfg = default_config()
+    if not path.exists():
+        _merge_links(cfg)
+        return cfg
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    user = Config.model_validate({k: v for k, v in raw.items() if k != "providers"})
+    providers = dict(cfg.providers)
+    for name, pdata in (raw.get("providers") or {}).items():
+        base = providers.get(name, ProviderConfig()).model_dump()
+        base.update(pdata or {})
+        providers[name] = ProviderConfig.model_validate(base)
+    user.providers = providers
+    _merge_links(user)
+    return user
+
+
+def _merge_links(cfg: Config) -> None:
+    """Repos linked with `agm link` live in state/links.json so config.yaml is never rewritten."""
+    import json
+
+    links_path = paths.state_dir() / "links.json"
+    try:
+        links = json.loads(links_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for project, repo in (links or {}).items():
+        proj = cfg.projects.get(project) or ProjectConfig()
+        if not proj.repo:
+            proj.repo = repo
+        cfg.projects[project] = proj
+
+
+def write_default(path: Path | None = None, overwrite: bool = False) -> Path:
+    path = path or paths.config_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists() and not overwrite:
+        return path
+    path.write_text(DEFAULT_CONFIG_YAML, encoding="utf-8")
+    return path

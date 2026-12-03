@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import textwrap
+from datetime import timedelta
+from pathlib import Path
+
+import httpx
+import pytest
+
+from agent_manager import paths, store
+from agent_manager.config import default_config
+from agent_manager.models import Quality
+from agent_manager.providers import antigravity, api, claude, codex
+from tests.conftest import NOW
+
+# ------------------------------------------------------------------ claude
+
+
+def test_statusline_parse_and_rollover():
+    future = int((NOW + timedelta(days=2)).timestamp())
+    past = int((NOW - timedelta(minutes=5)).timestamp())
+    windows = claude.parse_statusline_rate_limits(
+        {
+            "five_hour": {"used_percentage": 80, "resets_at": past},
+            "seven_day": {"used_percentage": 41.5, "resets_at": future},
+        },
+        NOW,
+    )
+    by = {w.name: w for w in windows}
+    assert by["weekly"].used == pytest.approx(0.415)
+    assert by["5h"].used == 0.0  # rolled over
+    assert by["5h"].resets_at > NOW
+
+
+def test_statusline_hook_end_to_end(monkeypatch):
+    from typer.testing import CliRunner
+
+    from agent_manager.cli import app
+
+    payload = {
+        "model": {"display_name": "Sonnet"},
+        "rate_limits": {
+            "five_hour": {"used_percentage": 12, "resets_at": 4102444800},
+            "seven_day": {"used_percentage": 33, "resets_at": 4102444800},
+        },
+    }
+    res = CliRunner().invoke(app, ["hook", "claude-statusline"], input=json.dumps(payload))
+    assert res.exit_code == 0, res.output
+    assert "wk 33%" in res.output
+    usage = claude.collect("claude", default_config().providers["claude"])
+    assert usage.quality == Quality.EXACT
+    assert usage.window("weekly").used == pytest.approx(0.33)
+
+
+def test_oauth_probe_is_opt_in(monkeypatch):
+    called = []
+    monkeypatch.setattr(claude, "from_oauth", lambda at: called.append(1))
+    usage = claude.collect("claude", default_config().providers["claude"])
+    assert not called
+    assert usage.quality == Quality.UNKNOWN
+
+
+def test_oauth_payload_percentages():
+    data = {
+        "five_hour": {"utilization": 50.0, "resets_at": "2099-01-01T00:00:00Z"},
+        "seven_day": {"utilization": 25.0, "resets_at": "2099-01-01T00:00:00+00:00"},
+        "seven_day_opus": None,
+    }
+    ws = {w.name: w for w in claude.parse_oauth_usage(data, NOW)}
+    assert ws["5h"].used == 0.5 and ws["weekly"].used == 0.25 and "weekly:opus" not in ws
+
+
+def test_transcript_estimate_after_calibration(isolated_home):
+    proj = isolated_home / ".claude" / "projects" / "demo"
+    proj.mkdir(parents=True)
+    rows = []
+    ts = (NOW.replace(year=2099) - timedelta(days=1)).isoformat()
+    for i in range(3):
+        rows.append(
+            {
+                "timestamp": ts,
+                "requestId": f"r{i}",
+                "message": {"id": f"m{i}", "usage": {"input_tokens": 1000, "output_tokens": 0}},
+            }
+        )
+    rows.append(rows[0])  # duplicate is ignored
+    f = proj / "s.jsonl"
+    f.write_text("\n".join(json.dumps(r) for r in rows))
+    future = NOW.replace(year=2099).timestamp()
+    os.utime(f, (future, future))
+    from agent_manager.providers._util import parse_time
+
+    store.write_json(
+        paths.state_dir() / "claude_capacity.json",
+        {"capacity_tokens": 10000, "weekly_resets_at": "2099-01-01T00:00:00Z"},
+    )
+    usage = claude.from_transcripts(
+        default_config().providers["claude"], parse_time("2098-12-31T12:00:00Z")
+    )
+    assert usage.quality == Quality.ESTIMATED
+    assert usage.window("weekly").used == pytest.approx(0.3)
+
+
+# ------------------------------------------------------------------ codex
+
+
+def test_codex_app_server_shape():
+    rl = {
+        "primary": {"usedPercent": 10, "windowDurationMins": 300, "resetsAt": 4102444800},
+        "secondary": {"usedPercent": 64, "windowDurationMins": 10080, "resetsAt": 4102444800},
+    }
+    ws = {w.name: w for w in codex.parse_rate_limits(rl, NOW)}
+    assert ws["5h"].used == pytest.approx(0.10)
+    assert ws["weekly"].used == pytest.approx(0.64)
+
+
+def test_codex_session_log(isolated_home):
+    d = isolated_home / ".codex" / "sessions" / "2026" / "12" / "03"
+    d.mkdir(parents=True)
+    event = {
+        "timestamp": "2099-01-01T00:00:00Z",
+        "type": "event_msg",
+        "payload": {
+            "type": "token_count",
+            "rate_limits": {
+                "primary": {"used_percent": 5.0, "window_minutes": 300, "resets_in_seconds": 3600},
+                "secondary": {
+                    "used_percent": 40.0,
+                    "window_minutes": 10080,
+                    "resets_at": 4102444800,
+                },
+            },
+        },
+    }
+    (d / "rollout-x.jsonl").write_text('{"type":"session_meta"}\n' + json.dumps(event) + "\n")
+    usage = codex.from_sessions(NOW)
+    assert usage is not None and usage.source == "codex-session-log"
+    assert usage.window("weekly").used == pytest.approx(0.40)
+    assert usage.window("5h").used == pytest.approx(0.05)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX shebang script as a fake codex")
+def test_codex_app_server_protocol(tmp_path):
+    fake = tmp_path / "codex"
+    fake.write_text(
+        textwrap.dedent(f"""\
+        #!{sys.executable}
+        import json, sys
+        for line in sys.stdin:
+            msg = json.loads(line)
+            if msg.get("method") == "initialize":
+                print(json.dumps({{"id": msg["id"], "result": {{"userAgent": "fake"}}}}), flush=True)
+            elif msg.get("method") == "account/rateLimits/read":
+                print(json.dumps({{"method": "noise"}}), flush=True)
+                print(json.dumps({{"id": msg["id"], "result": {{"rateLimits": {{
+                    "primary": {{"usedPercent": 7, "windowDurationMins": 300, "resetsAt": 4102444800}},
+                    "secondary": {{"usedPercent": 55, "windowDurationMins": 10080,
+                                  "resetsAt": 4102444800}}}}}}}}), flush=True)
+        """)
+    )
+    fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+    result = codex.read_app_server(str(fake), timeout=10)
+    ws = {w.name: w for w in codex.parse_rate_limits(result["rateLimits"], NOW)}
+    assert ws["weekly"].used == pytest.approx(0.55)
+
+
+# ------------------------------------------------------------------ antigravity
+
+
+def test_antigravity_parse_user_status():
+    data = {
+        "userStatus": {
+            "planStatus": {"planInfo": {"planName": "Pro"}},
+            "cascadeModelConfigData": {
+                "clientModelConfigs": [
+                    {
+                        "label": "Gemini Pro (High)",
+                        "quotaInfo": {
+                            "remainingFraction": 0.25,
+                            "resetTime": "2099-01-01T00:00:00Z",
+                        },
+                    },
+                    {"label": "Claude Sonnet", "quotaInfo": {"resetTime": "2099-01-01T00:00:00Z"}},
+                    {"label": "No quota"},
+                ]
+            },
+        }
+    }
+    windows, plan = antigravity.parse_user_status(data, NOW)
+    by = {w.label: w for w in windows}
+    assert plan == "Pro"
+    assert by["Gemini Pro (High)"].used == pytest.approx(0.75)
+    assert by["Claude Sonnet"].used == 1.0  # proto3 omitted zero -> exhausted
+
+
+def test_antigravity_process_match():
+    assert antigravity.is_antigravity_server(
+        "language_server_windows_x64.exe",
+        [
+            "C:\\x\\language_server_windows_x64.exe",
+            "--app_data_dir",
+            "antigravity",
+            "--csrf_token",
+            "abc",
+        ],
+    )
+    assert not antigravity.is_antigravity_server(
+        "language_server_linux",
+        ["/opt/windsurf/language_server_linux", "--app_data_dir", "windsurf"],
+    )
+    assert antigravity._arg(["x", "--csrf_token=tok"], "--csrf_token") == "tok"
+
+
+def test_antigravity_falls_back_to_manual(monkeypatch):
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [])
+    store.set_manual("antigravity", {"weekly_pct": 30})
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.quality == Quality.MANUAL
+    assert usage.window("weekly").used == pytest.approx(0.3)
+
+
+# ------------------------------------------------------------------ api
+
+
+def _client(body: dict) -> httpx.Client:
+    return httpx.Client(transport=httpx.MockTransport(lambda req: httpx.Response(200, json=body)))
+
+
+def test_anthropic_cost_report_cents():
+    body = {
+        "data": [
+            {"results": [{"amount": "1250.5", "currency": "USD"}]},
+            {"results": [{"amount": "249.5"}]},
+        ],
+        "has_more": False,
+    }
+    assert api.anthropic_month_spend("k", NOW, _client(body)) == pytest.approx(15.0)
+
+
+def test_openai_costs_usd():
+    body = {
+        "data": [{"results": [{"amount": {"value": 3.25, "currency": "usd"}}]}],
+        "has_more": False,
+    }
+    assert api.openai_month_spend("k", NOW, _client(body)) == pytest.approx(3.25)
+
+
+def test_api_without_key_uses_manual(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_ADMIN_KEY", raising=False)
+    cfg = default_config().providers["anthropic-api"]
+    store.set_manual("anthropic-api", {"spent_usd": 20})
+    usage = api.collect_anthropic("anthropic-api", cfg)
+    assert usage.quality == Quality.MANUAL
+    assert usage.window("monthly").used == pytest.approx(20 / cfg.monthly_budget_usd)
+
+
+def test_collector_reuses_last_good_reading():
+    from agent_manager import collector
+    from agent_manager.models import ProviderUsage, Window
+
+    prev = ProviderUsage(
+        provider="claude",
+        quality=Quality.EXACT,
+        source="x",
+        windows=[
+            Window(name="weekly", used=0.4, resets_at=NOW.replace(year=2099), length_seconds=604800)
+        ],
+    )
+    fresh = ProviderUsage(provider="claude", quality=Quality.UNKNOWN, errors=["down"])
+    out = collector._reuse_last_good(fresh, prev)
+    assert out.quality == Quality.EXACT and out.details["live_read_failed"]
+
+
+def test_paths_respect_agm_home(tmp_path):
+    assert paths.home() == Path(os.environ["AGM_HOME"])

@@ -1,0 +1,100 @@
+"""MCP server so any agent (Claude Code, Codex, Antigravity, ...) can read the plan and report back."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any, Literal
+
+from agent_manager import __version__, render, service
+from agent_manager import tasks as tasks_mod
+from agent_manager.models import Task
+
+try:  # mcp >= 2
+    from mcp.server.mcpserver import MCPServer as _Server
+except ImportError:  # mcp 1.x
+    from mcp.server.fastmcp import FastMCP as _Server  # type: ignore[no-redef]
+
+INSTRUCTIONS = (
+    "Agent Manager schedules work across AI agents by deadline, priority and remaining quota. "
+    "At the start of a session call get_next_task with your agent name (claude, codex or "
+    "antigravity). Work only on that task at the stated model tier. When you finish or get "
+    "blocked, call report_progress. Never edit PLAN.md yourself."
+)
+
+server = _Server(name="agent-manager", instructions=INSTRUCTIONS, version=__version__)
+
+
+def _plan(refresh: bool = False):
+    plan = None if refresh else service.load_plan()
+    return plan or service.build_plan(refresh=refresh)
+
+
+@server.tool()
+def get_plan(project: str | None = None, refresh: bool = False) -> str:
+    """Return the current plan as Markdown, optionally for one project. refresh=True re-reads usage."""
+    return render.to_markdown(_plan(refresh), project=project)
+
+
+@server.tool()
+def get_budget(refresh: bool = False) -> list[dict[str, Any]]:
+    """Remaining quota per agent: used, plannable, planned share, reset time, data quality."""
+    return [s.model_dump(mode="json") for s in _plan(refresh).providers]
+
+
+@server.tool()
+def get_next_task(agent: str, project: str | None = None) -> dict[str, Any]:
+    """The next task assigned to `agent` (claude | codex | antigravity | api name), or a message."""
+    plan = _plan()
+    a = plan.next_for(provider=agent, project=project)
+    if a is None:
+        return {"task": None, "message": f"No task is assigned to {agent} right now."}
+    return {"task": a.model_dump(mode="json"), "alerts": [x.message for x in plan.alerts[:3]]}
+
+
+@server.tool()
+def report_progress(
+    task_id: str,
+    status: Literal["doing", "done", "blocked"],
+    note: str | None = None,
+    agent: str | None = None,
+) -> dict[str, Any]:
+    """Report that a task started (doing), finished (done) or is blocked. Refreshes the plan."""
+    if status == "doing":
+        t = service.start_task(task_id, provider=agent)
+    else:
+        t = service.finish_task(task_id, status=status, note=note, provider=agent)
+    plan = service.build_plan(refresh=False)
+    nxt = plan.next_for(provider=agent) if agent else None
+    return {
+        "task": t.model_dump(mode="json"),
+        "next_task": nxt.model_dump(mode="json") if nxt else None,
+    }
+
+
+@server.tool()
+def add_task(
+    title: str,
+    project: str = "general",
+    priority: Literal["P0", "P1", "P2", "P3"] = "P2",
+    deadline: str | None = None,
+    size: Literal["S", "M", "L", "XL"] = "M",
+    tier: Literal["low", "mid", "high"] = "mid",
+    agents: list[str] | None = None,
+) -> dict[str, Any]:
+    """Add a task. deadline: YYYY-MM-DD or ISO datetime. tier = minimum model tier needed."""
+    t = Task(
+        title=title,
+        project=project,
+        priority=priority,
+        deadline=date.fromisoformat(deadline) if deadline and len(deadline) == 10 else deadline,
+        size=size,
+        tier=tier,
+        agents=agents or [],
+    )
+    tasks_mod.add(t)
+    service.build_plan(refresh=False)
+    return t.model_dump(mode="json")
+
+
+def run() -> None:
+    server.run()

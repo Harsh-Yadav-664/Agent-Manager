@@ -1,0 +1,129 @@
+"""Local one-click dashboard (stdlib HTTP server, bound to 127.0.0.1 only)."""
+
+from __future__ import annotations
+
+import json
+import threading
+import webbrowser
+from datetime import date, timedelta
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from importlib import resources
+from typing import Any
+
+from agent_manager import service
+from agent_manager import tasks as tasks_mod
+from agent_manager.models import Task, now
+
+_lock = threading.Lock()
+ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
+STALE_PLAN = timedelta(minutes=30)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "agent-manager"
+
+    def log_message(self, fmt: str, *args: Any) -> None:  # quiet
+        return
+
+    # -------------------------------------------------------------- helpers
+    def _host_ok(self) -> bool:
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]")
+        return host in ALLOWED_HOSTS
+
+    def _send(self, status: int, body: bytes, ctype: str) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, data: Any, status: int = 200) -> None:
+        self._send(status, json.dumps(data, default=str).encode(), "application/json")
+
+    def _body(self) -> dict[str, Any]:
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 100_000:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(n))
+        except json.JSONDecodeError:
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    # -------------------------------------------------------------- routes
+    def do_GET(self) -> None:  # noqa: N802
+        if not self._host_ok():
+            return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+        if self.path in ("/", "/index.html"):
+            html = resources.files("agent_manager").joinpath("web/index.html").read_bytes()
+            return self._send(200, html, "text/html; charset=utf-8")
+        if self.path == "/api/plan":
+            with _lock:
+                plan = service.load_plan()
+                if plan is None or now() - plan.generated_at > STALE_PLAN:
+                    plan = service.build_plan(refresh=False)
+            return self._json(plan.model_dump(mode="json"))
+        if self.path == "/api/tasks":
+            return self._json([t.model_dump(mode="json") for t in tasks_mod.load()])
+        self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+
+    def do_POST(self) -> None:  # noqa: N802
+        # Custom header + host check: blocks cross-site requests and DNS rebinding.
+        if not self._host_ok() or self.headers.get("X-AGM") != "1":
+            return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+        try:
+            with _lock:
+                if self.path == "/api/refresh":
+                    plan = service.build_plan(refresh=True)
+                    return self._json(plan.model_dump(mode="json"))
+                if self.path == "/api/tasks":
+                    b = self._body()
+                    if not str(b.get("title", "")).strip():
+                        return self._json({"error": "title is required"}, 400)
+                    dl = b.get("deadline") or None
+                    t = Task(
+                        title=str(b["title"]).strip(),
+                        project=str(b.get("project") or "general").strip(),
+                        priority=b.get("priority", "P2"),
+                        deadline=date.fromisoformat(dl) if dl and len(dl) == 10 else dl,
+                        size=b.get("size", "M"),
+                        tier=b.get("tier", "mid"),
+                        agents=[a for a in b.get("agents", []) if a],
+                    )
+                    tasks_mod.add(t)
+                    plan = service.build_plan(refresh=False)
+                    return self._json(plan.model_dump(mode="json"))
+                if self.path.startswith("/api/tasks/"):
+                    task_id = self.path.rsplit("/", 1)[1]
+                    b = self._body()
+                    status = b.get("status")
+                    if status == "doing":
+                        service.start_task(task_id)
+                    elif status in ("done", "blocked"):
+                        service.finish_task(task_id, status=status, note=b.get("note"))
+                    elif status == "todo":
+                        tasks_mod.update(task_id, status="todo")
+                    else:
+                        return self._json({"error": "bad status"}, 400)
+                    plan = service.build_plan(refresh=False)
+                    return self._json(plan.model_dump(mode="json"))
+        except (KeyError, ValueError) as exc:
+            return self._json({"error": str(exc)}, 400)
+        self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+
+
+def serve(port: int = 7878, open_browser: bool = True) -> None:
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    url = f"http://127.0.0.1:{port}/"
+    print(f"Agent Manager dashboard: {url}  (Ctrl+C to stop)")
+    if open_browser:
+        threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()

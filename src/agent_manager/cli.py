@@ -1,0 +1,492 @@
+"""`agm` command line."""
+
+from __future__ import annotations
+
+import json
+import re
+import sys
+from datetime import date, datetime, timedelta
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from agent_manager import __version__, collector, integrations, paths, render, service, store
+from agent_manager import config as config_mod
+from agent_manager import tasks as tasks_mod
+from agent_manager.models import Task, now
+
+app = typer.Typer(
+    help="Plan your AI agents' quota around deadlines and priorities.",
+    no_args_is_help=True,
+    add_completion=False,
+)
+task_app = typer.Typer(help="Add, list and edit tasks.", no_args_is_help=True)
+usage_app = typer.Typer(help="Show or set usage readings.", invoke_without_command=True)
+hook_app = typer.Typer(help="Agent hooks (Claude Code status line).", no_args_is_help=True)
+schedule_app = typer.Typer(help="Run `agm plan` daily via the OS scheduler.", no_args_is_help=True)
+mcp_app = typer.Typer(help="MCP server for agents.", invoke_without_command=True)
+app.add_typer(task_app, name="task")
+app.add_typer(usage_app, name="usage")
+app.add_typer(hook_app, name="hook")
+app.add_typer(schedule_app, name="schedule")
+app.add_typer(mcp_app, name="mcp")
+
+console = Console()
+WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+# ------------------------------------------------------------------ parsing helpers
+
+
+def parse_when(text: str | None) -> datetime | None:
+    """ISO date/time, 'sat 18:00', 'tomorrow 9:00', or relative '2d 4h' / '3h 20m'."""
+    if not text:
+        return None
+    s = text.strip().lower()
+    rel = re.fullmatch(r"(?:(\d+)\s*d)?\s*(?:(\d+)\s*h)?\s*(?:(\d+)\s*m)?", s)
+    if rel and any(rel.groups()):
+        d, h, m = (int(x or 0) for x in rel.groups())
+        return now() + timedelta(days=d, hours=h, minutes=m)
+    m = re.fullmatch(
+        r"(today|tomorrow|mon|tue|wed|thu|fri|sat|sun)[a-z]*\s*(\d{1,2})?(?::(\d{2}))?", s
+    )
+    if m:
+        base = datetime.now().astimezone()
+        if m.group(1) == "tomorrow":
+            day = base + timedelta(days=1)
+        elif m.group(1) == "today":
+            day = base
+        else:
+            ahead = (WEEKDAYS.index(m.group(1)) - base.weekday()) % 7
+            day = base + timedelta(days=ahead)
+        hh, mm = int(m.group(2) or 23), int(m.group(3) or (59 if m.group(2) is None else 0))
+        result = day.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if result < base and m.group(1) not in ("today", "tomorrow"):
+            result += timedelta(days=7)
+        return result
+    try:
+        dt = datetime.fromisoformat(text.strip())
+    except ValueError as exc:
+        raise typer.BadParameter(f"can't read time {text!r}") from exc
+    return dt if dt.tzinfo else dt.astimezone()
+
+
+def parse_deadline(text: str | None) -> date | datetime | None:
+    if not text:
+        return None
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text.strip()):
+        return date.fromisoformat(text.strip())
+    return parse_when(text)
+
+
+# ------------------------------------------------------------------ top-level commands
+
+
+@app.command()
+def version() -> None:
+    """Print the version."""
+    console.print(f"agent-manager {__version__}")
+
+
+@app.command()
+def init(examples: bool = typer.Option(False, help="Add example tasks.")) -> None:
+    """Create config.yaml and tasks.yaml in the Agent Manager home folder."""
+    paths.ensure_home()
+    cfg_path = config_mod.write_default()
+    if not paths.tasks_file().exists():
+        tasks_mod.save(tasks_mod.example_tasks() if examples else [])
+    console.print(f"[green]Ready.[/green] Home: {paths.home()}")
+    console.print(f"  config: {cfg_path}\n  tasks:  {paths.tasks_file()}")
+    console.print(
+        "\nNext steps:\n"
+        "  1. agm hook install claude      # exact Claude quota via Claude Code's status line\n"
+        '  2. agm task add "Finish report" -P college -p P0 --due 2026-12-12\n'
+        "  3. agm plan                      # or: agm dashboard\n"
+        "  4. agm link <repo> -P <project>  # point AGENTS.md / CLAUDE.md at the plan\n"
+        "  5. agm mcp config                # MCP snippet for your agents\n"
+        "  6. agm schedule install --at 09:00"
+    )
+
+
+@app.command()
+def plan(
+    no_refresh: bool = typer.Option(False, "--no-refresh", help="Use cached usage if recent."),
+    as_json: bool = typer.Option(False, "--json", help="Print JSON."),
+    quiet: bool = typer.Option(False, "--quiet", help="Only write files (for schedulers)."),
+) -> None:
+    """Read usage, build the plan, write PLAN.md and plan.json."""
+    p = service.build_plan(refresh=not no_refresh)
+    if quiet:
+        return
+    if as_json:
+        print(p.model_dump_json(indent=2))
+        return
+    render.print_plan(p, console)
+    console.print(f"\n[dim]Wrote {paths.plan_md()}[/dim]")
+
+
+@app.command()
+def next(
+    agent: str | None = typer.Option(None, "--agent", "-a"),
+    project: str | None = typer.Option(None, "--project", "-P"),
+) -> None:
+    """Show the next task (optionally for one agent / project)."""
+    p = service.load_plan() or service.build_plan(refresh=True)
+    a = p.next_for(provider=agent, project=project)
+    if a is None:
+        console.print("Nothing assigned.")
+        raise typer.Exit(1)
+    console.print(
+        f"[bold]{a.title}[/bold] ({a.task_id}) → {a.provider_name}, {a.tier} tier"
+        + (f" `{a.model}`" if a.model else "")
+    )
+    if a.launch:
+        console.print(f"  start: {a.launch}")
+    console.print(f"  why: {a.reason}")
+
+
+@app.command()
+def start(task_id: str, agent: str | None = typer.Option(None, "--agent", "-a")) -> None:
+    """Mark a task in progress (records a usage snapshot to learn its real cost)."""
+    t = service.start_task(task_id, provider=agent)
+    console.print(f"Started {t.id}: {t.title}")
+
+
+@app.command()
+def done(
+    task_id: str,
+    note: str | None = typer.Option(None, "--note", "-n"),
+    agent: str | None = typer.Option(None, "--agent", "-a"),
+) -> None:
+    """Mark a task done and re-plan."""
+    t = service.finish_task(task_id, "done", note, agent)
+    service.build_plan(refresh=False)
+    console.print(f"[green]Done[/green] {t.id}: {t.title}")
+
+
+@app.command()
+def block(
+    task_id: str,
+    note: str = typer.Option(..., "--note", "-n"),
+    agent: str | None = typer.Option(None, "--agent", "-a"),
+) -> None:
+    """Mark a task blocked and re-plan."""
+    t = service.finish_task(task_id, "blocked", note, agent)
+    service.build_plan(refresh=False)
+    console.print(f"[yellow]Blocked[/yellow] {t.id}: {t.title}")
+
+
+@app.command()
+def dashboard(
+    port: int = typer.Option(7878, help="Local port."),
+    no_open: bool = typer.Option(False, "--no-open"),
+) -> None:
+    """Open the local dashboard (one-click refresh, start/done buttons, add tasks)."""
+    from agent_manager.dashboard import serve
+
+    paths.ensure_home()
+    serve(port=port, open_browser=not no_open)
+
+
+@app.command()
+def link(repo: Path, project: str = typer.Option(..., "--project", "-P")) -> None:
+    """Link a repo to a project: writes .agent-manager/PLAN.md there and points AGENTS.md at it."""
+    paths.ensure_home()
+    changed = integrations.link_repo(repo, project)
+    links_path = paths.state_dir() / "links.json"
+    links = store.read_json(links_path, {}) or {}
+    links[project] = str(repo.expanduser().resolve())
+    store.write_json(links_path, links)
+    service.build_plan(refresh=False)
+    for c in changed:
+        console.print(f"  updated {c}")
+    console.print(f"[green]Linked[/green] {repo} → project '{project}'")
+
+
+@app.command()
+def doctor() -> None:
+    """Check every data source and explain how to fix the missing ones."""
+    paths.ensure_home()
+    cfg = config_mod.load()
+    usages = collector.collect(cfg)
+    t = Table(title="Data sources")
+    for col in ("Agent", "Data", "Source", "Notes"):
+        t.add_column(col)
+    for u in usages:
+        notes = "; ".join(u.errors) or ", ".join(f"{k}={v}" for k, v in u.details.items()) or "ok"
+        t.add_row(u.provider, u.quality.value, u.source, notes)
+    console.print(t)
+    hints = {
+        "claude": "Run `agm hook install claude`, then use Claude Code once; or "
+        "`agm usage set claude --weekly 40 --resets 'sat 18:00'`.",
+        "codex": "Install the Codex CLI and sign in, or run one Codex session.",
+        "antigravity": "Open Antigravity (the local language server must be running), or "
+        "`agm usage set antigravity --weekly 30 --resets '3d'`.",
+        "anthropic-api": "Set ANTHROPIC_ADMIN_KEY (org Admin key) or `agm usage set anthropic-api --spent 12`.",
+        "openai-api": "Set OPENAI_ADMIN_KEY or `agm usage set openai-api --spent 12`.",
+    }
+    for u in usages:
+        if u.quality.value in ("unknown", "estimated") and u.provider in hints:
+            console.print(f"[yellow]{u.provider}[/yellow]: {hints[u.provider]}")
+
+
+# ------------------------------------------------------------------ tasks
+
+
+@task_app.command("add")
+def task_add(
+    title: str,
+    project: str = typer.Option("general", "--project", "-P"),
+    priority: str = typer.Option("P2", "--priority", "-p", help="P0..P3"),
+    due: str | None = typer.Option(None, "--due", "-d", help="2026-12-12, 'fri 18:00', '3d'"),
+    size: str = typer.Option("M", "--size", "-s", help="S | M | L | XL"),
+    tier: str = typer.Option("mid", "--tier", "-t", help="minimum model tier: low | mid | high"),
+    agent: list[str] = typer.Option([], "--agent", "-a", help="Allowed agents (repeatable)."),
+    notes: str | None = typer.Option(None, "--notes"),
+) -> None:
+    """Add a task."""
+    paths.ensure_home()
+    t = Task(
+        title=title,
+        project=project,
+        priority=priority,
+        deadline=parse_deadline(due),
+        size=size,
+        tier=tier,
+        agents=agent,
+        notes=notes,
+    )
+    tasks_mod.add(t)
+    console.print(f"Added {t.id}: {t.title}")
+
+
+@task_app.command("list")
+def task_list(all_: bool = typer.Option(False, "--all", help="Include done tasks.")) -> None:
+    """List tasks."""
+    t = Table()
+    for col in ("ID", "Title", "Project", "P", "Due", "Size", "Tier", "Agents", "Status"):
+        t.add_column(col)
+    for x in tasks_mod.load():
+        if x.status == "done" and not all_:
+            continue
+        dl = x.deadline_dt()
+        t.add_row(
+            x.id,
+            x.title,
+            x.project,
+            f"P{x.priority}",
+            dl.strftime("%d %b %H:%M") if dl else "",
+            x.size,
+            x.tier,
+            ",".join(x.agents),
+            x.status,
+        )
+    console.print(t)
+
+
+@task_app.command("edit")
+def task_edit(
+    task_id: str,
+    title: str | None = typer.Option(None),
+    project: str | None = typer.Option(None, "--project", "-P"),
+    priority: str | None = typer.Option(None, "--priority", "-p"),
+    due: str | None = typer.Option(None, "--due", "-d"),
+    size: str | None = typer.Option(None, "--size", "-s"),
+    tier: str | None = typer.Option(None, "--tier", "-t"),
+    status: str | None = typer.Option(None, "--status"),
+    agent: list[str] | None = typer.Option(None, "--agent", "-a"),
+) -> None:
+    """Edit a task."""
+    t = tasks_mod.update(
+        task_id,
+        title=title,
+        project=project,
+        priority=priority,
+        deadline=parse_deadline(due),
+        size=size,
+        tier=tier,
+        status=status,
+        agents=agent or None,
+    )
+    console.print(f"Updated {t.id}")
+
+
+@task_app.command("rm")
+def task_rm(task_id: str) -> None:
+    """Delete a task."""
+    items = tasks_mod.load()
+    t = tasks_mod.find(items, task_id)
+    if t is None:
+        raise typer.BadParameter(f"no task {task_id}")
+    items.remove(t)
+    tasks_mod.save(items)
+    console.print(f"Removed {t.id}")
+
+
+# ------------------------------------------------------------------ usage
+
+
+@usage_app.callback()
+def usage_show(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")) -> None:
+    """Show current usage for every agent (live read)."""
+    if ctx.invoked_subcommand:
+        return
+    paths.ensure_home()
+    usages = collector.collect(config_mod.load())
+    if as_json:
+        print(json.dumps([u.model_dump(mode="json") for u in usages], indent=2))
+        return
+    t = Table(title="Usage")
+    for col in ("Agent", "Window", "Used", "Resets", "Data"):
+        t.add_column(col)
+    for u in usages:
+        if not u.windows:
+            t.add_row(u.provider, "—", "—", "—", u.quality.value)
+        for w in u.windows:
+            t.add_row(
+                u.provider,
+                w.label or w.name,
+                f"{w.used * 100:.0f}%",
+                w.resets_at.astimezone().strftime("%a %d %b %H:%M") if w.resets_at else "—",
+                f"{u.quality.value} · {u.source}",
+            )
+    console.print(t)
+
+
+@usage_app.command("set")
+def usage_set(
+    provider: str,
+    weekly: float | None = typer.Option(None, help="Weekly % used (0-100)."),
+    five_hour: float | None = typer.Option(None, "--five-hour", help="5-hour % used."),
+    resets: str | None = typer.Option(None, help="Weekly reset: 'sat 18:00', '2d 4h', ISO."),
+    five_hour_resets: str | None = typer.Option(None, "--five-hour-resets"),
+    spent: float | None = typer.Option(None, help="API spend this month in USD."),
+) -> None:
+    """Enter a reading by hand (fallback when no automatic source works)."""
+    paths.ensure_home()
+    data: dict[str, object] = {}
+    if weekly is not None:
+        data["weekly_pct"] = weekly
+    if five_hour is not None:
+        data["five_hour_pct"] = five_hour
+    if resets:
+        data["weekly_resets_at"] = parse_when(resets).isoformat()
+    if five_hour_resets:
+        data["five_hour_resets_at"] = parse_when(five_hour_resets).isoformat()
+    if spent is not None:
+        data["spent_usd"] = spent
+    if not data:
+        raise typer.BadParameter("give at least one of --weekly, --five-hour, --spent")
+    store.set_manual(provider, data)
+    console.print(f"Saved manual reading for {provider}.")
+
+
+@usage_app.command("clear")
+def usage_clear(provider: str) -> None:
+    """Remove a manual reading."""
+    store.clear_manual(provider)
+    console.print(f"Cleared manual reading for {provider}.")
+
+
+# ------------------------------------------------------------------ hooks
+
+
+@hook_app.command("claude-statusline", hidden=True)
+def hook_claude_statusline() -> None:
+    """Status line command for Claude Code: caches rate limits, prints a short line."""
+    from agent_manager.providers.claude import record_statusline
+
+    raw = sys.stdin.read()
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    try:
+        paths.ensure_home()
+        record_statusline(payload)
+    except OSError:
+        pass
+    chained = integrations.run_chained_statusline(raw)
+    if chained is not None:
+        print(chained)
+        return
+    rl = payload.get("rate_limits") or {}
+    bits = []
+    for key, label in (("five_hour", "5h"), ("seven_day", "wk")):
+        v = (rl.get(key) or {}).get("used_percentage")
+        if v is not None:
+            bits.append(f"{label} {float(v):.0f}%")
+    p = service.load_plan()
+    nxt = p.next_for(provider="claude") if p else None
+    if nxt:
+        bits.append(f"next: {nxt.title[:40]}")
+    model = (payload.get("model") or {}).get("display_name")
+    print(" · ".join(([model] if model else []) + bits))
+
+
+@hook_app.command("install")
+def hook_install(agent: str = typer.Argument("claude")) -> None:
+    """Install the hook for an agent (currently: claude)."""
+    if agent != "claude":
+        raise typer.BadParameter(
+            "only 'claude' has a hook; Codex and Antigravity are read directly"
+        )
+    paths.ensure_home()
+    console.print(integrations.install_claude_hook())
+
+
+@hook_app.command("uninstall")
+def hook_uninstall(agent: str = typer.Argument("claude")) -> None:
+    """Remove the hook and restore your previous status line."""
+    console.print(integrations.uninstall_claude_hook())
+
+
+# ------------------------------------------------------------------ schedule / mcp
+
+
+@schedule_app.command("install")
+def schedule_install(at: str = typer.Option("09:00", "--at", help="HH:MM local time")) -> None:
+    """Refresh the plan every day at a fixed time."""
+    console.print(integrations.install_schedule(at))
+
+
+@schedule_app.command("uninstall")
+def schedule_uninstall() -> None:
+    """Remove the daily schedule."""
+    console.print(integrations.uninstall_schedule())
+
+
+@mcp_app.callback()
+def mcp_run(ctx: typer.Context) -> None:
+    """Run the MCP server on stdio (configure your agent to launch `agm mcp`)."""
+    if ctx.invoked_subcommand:
+        return
+    from agent_manager.mcp_server import run
+
+    paths.ensure_home()
+    run()
+
+
+@mcp_app.command("config")
+def mcp_config() -> None:
+    """Print an MCP server config snippet for Claude Code, Codex, Antigravity, etc."""
+    print(integrations.mcp_config_snippet())
+    console.print(
+        "\n[dim]Claude Code: claude mcp add agent-manager -- "
+        f"{sys.executable} -m agent_manager mcp\n"
+        "Codex: add to ~/.codex/config.toml:\n"
+        "  [mcp_servers.agent-manager]\n"
+        f'  command = "{Path(sys.executable).as_posix()}"\n'
+        '  args = ["-m", "agent_manager", "mcp"]\n'
+        "Antigravity: paste the JSON above into its MCP settings (mcp_config.json).[/dim]"
+    )
+
+
+def main() -> None:
+    app()
+
+
+if __name__ == "__main__":
+    main()

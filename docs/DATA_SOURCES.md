@@ -1,0 +1,58 @@
+# Data sources
+
+How Agent Manager reads usage for each provider, in the order it tries them.
+Every reading carries a **quality** label so the planner (and you) know how far to trust it:
+
+| Quality | Meaning |
+|---|---|
+| `exact` | Read from the provider's own number (same figure its UI shows) |
+| `estimated` | Computed from local logs and a calibrated capacity |
+| `manual` | Entered by you (`agm usage set ...`) |
+| `unknown` | Nothing available; the planner falls back to priority-only ordering |
+
+Last verified: December 2026. These sources are partly undocumented and can change with any
+release, which is why every provider has fallbacks.
+
+## Claude (Pro / Max subscriptions, Claude Code + claude.ai share one pool)
+
+| # | Source | Quality | Notes |
+|---|---|---|---|
+| 1 | **Claude Code status line hook** (`agm hook claude-statusline`) | exact | Official. Claude Code pipes JSON with `rate_limits.five_hour` / `rate_limits.seven_day` (`used_percentage`, `resets_at` epoch) to the status line command after the first response of a session. We cache the latest snapshot. Your existing status line command keeps working: we chain it. |
+| 2 | OAuth usage endpoint `GET https://api.anthropic.com/api/oauth/usage` | exact | **Off by default.** Undocumented; uses the Claude Code OAuth token. Anthropic's terms restrict using subscription OAuth tokens in third-party tools, so this is opt-in (`claude.allow_oauth_probe: true`) at your own risk. Read-only, never used for inference. |
+| 3 | Local transcripts `~/.claude/projects/**/*.jsonl` | estimated | Sums tokens in the current 7-day window and divides by a capacity calibrated from past exact readings. |
+| 4 | Manual | manual | `agm usage set claude --weekly 40 --resets "sat 18:00"` |
+
+## Codex (ChatGPT plans)
+
+| # | Source | Quality | Notes |
+|---|---|---|---|
+| 1 | `codex app-server` JSON-RPC `account/rateLimits/read` | exact | Official binary. `rateLimits.primary` (5h) / `secondary` (weekly), `usedPercent`, `resetsAt`. |
+| 2 | Session logs `~/.codex/sessions/**/rollout-*.jsonl` | exact (stale-aware) | Latest `token_count` event carries `rate_limits.primary/secondary` with `used_percent`, `window_minutes`, `resets_at`. Marked stale once the reset time has passed. |
+| 3 | Manual | manual | |
+
+## Antigravity (Google AI plans)
+
+| # | Source | Quality | Notes |
+|---|---|---|---|
+| 1 | Local language server `GetUserStatus` (Connect-RPC on 127.0.0.1) | exact | Finds the running `language_server*` process, reads `--csrf_token`, probes its listening ports. Returns per-model `quotaInfo.remainingFraction` + `resetTime`. Read-only and local. Requires Antigravity (or `agy`) to be running. |
+| 2 | Manual | manual | Antigravity CLI `/usage` shows the numbers to copy. |
+
+We deliberately do **not** call Google's Cloud Code endpoints with Antigravity's OAuth client:
+Google states that third-party access with a personal Antigravity login is not permitted.
+
+## API (pay-as-you-go)
+
+| Provider | Source | Quality | Notes |
+|---|---|---|---|
+| Anthropic | Admin API `GET /v1/organizations/cost_report` | exact | Needs an Admin key (`sk-ant-admin01-...`, org accounts only). Budget is your monthly USD cap. |
+| OpenAI | Admin API `GET /v1/organization/costs` | exact | Needs an Admin key. |
+| Any | Manual spend | manual | `agm usage set openai-api --spent 12.5` |
+
+API providers are converted to the same "fraction of budget used + reset time" shape as
+subscriptions (reset = start of next month), so one planner handles both.
+
+## Final fallback
+
+If every source for a provider fails, the provider stays usable with quality `unknown`:
+tasks are still ordered by deadline and priority and given a model tier, but no budget
+math is applied to that provider and the plan says so.
