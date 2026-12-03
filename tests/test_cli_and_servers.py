@@ -119,3 +119,17 @@ def test_mcp_server_tools():
     assert nxt["task"]["task_id"] == added["id"]
     out = mcp_server.report_progress(task_id=added["id"], status="done")
     assert out["task"]["status"] == "done"
+
+
+def test_windows_task_xml_catches_up_and_runs_on_battery():
+    import xml.etree.ElementTree as ET
+
+    from agent_manager.integrations import windows_task_xml
+
+    xml = windows_task_xml(9, 5)
+    ns = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+    root = ET.fromstring(xml.replace('encoding="UTF-16"', ""))
+    s = root.find("t:Settings", ns)
+    assert s.find("t:StartWhenAvailable", ns).text == "true"
+    assert s.find("t:DisallowStartIfOnBatteries", ns).text == "false"
+    assert root.find(".//t:StartBoundary", ns).text.endswith("T09:05:00")

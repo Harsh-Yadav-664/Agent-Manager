@@ -77,20 +77,25 @@ class ProviderUsage(BaseModel):
     def window(self, name: str) -> Window | None:
         return next((w for w in self.windows if w.name == name), None)
 
+    def _most_used(self, prefix: str) -> Window | None:
+        ws = [w for w in self.windows if w.name.startswith(prefix)]
+        return max(ws, key=lambda w: w.used) if ws else None
+
     def budget_window(self) -> Window | None:
         """The window the weekly plan is made against."""
         for name in ("weekly", "monthly"):
             w = self.window(name)
             if w:
                 return w
-        model_windows = [w for w in self.windows if w.name.startswith("model:")]
-        if model_windows:
-            # Conservative: the most-used model bounds what we can plan.
-            return max(model_windows, key=lambda w: w.used)
-        return self.window("5h")
+        # Conservative: the most-used group/model bounds what we can plan.
+        for prefix in ("weekly:", "model:"):
+            w = self._most_used(prefix)
+            if w:
+                return w
+        return self.window("5h") or self._most_used("5h:")
 
     def short_window(self) -> Window | None:
-        return self.window("5h")
+        return self.window("5h") or self._most_used("5h:")
 
     @property
     def known(self) -> bool:

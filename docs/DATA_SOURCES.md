@@ -34,8 +34,9 @@ release, which is why every provider has fallbacks.
 
 | # | Source | Quality | Notes |
 |---|---|---|---|
-| 1 | Local language server `GetUserStatus` (Connect-RPC on 127.0.0.1) | exact | Finds the running `language_server*` process, reads `--csrf_token`, probes its listening ports. Returns per-model `quotaInfo.remainingFraction` + `resetTime`. Read-only and local. Requires Antigravity (or `agy`) to be running. |
-| 2 | Manual | manual | Antigravity CLI `/usage` shows the numbers to copy. |
+| 1 | Local language server `GetUserStatus` (Connect-RPC on 127.0.0.1) | exact | Finds the running `language_server*` process and its listening ports. Token: `--csrf_token` on the command line (up to 2.33), or, since **2.34** (desktop app and `agy`), the app's own local discovery record `~/.gemini/antigravity/daemon/hub_<port>.json` (`pid`, `httpsPort`, `httpPort`, `csrfToken`), matched to the process by PID or port. Returns per-model `quotaInfo.remainingFraction` + `resetTime`. Read-only, local. |
+| 2 | Official `agy --output-format json -p /usage` | exact | Google's documented way to see quota. Used when the app isn't running or the local probe fails. Groups such as Gemini 5h / weekly and Claude+GPT 5h / weekly are mapped to windows; the most constrained weekly bucket bounds the plan. |
+| 3 | Manual | manual | |
 
 We deliberately do **not** call Google's Cloud Code endpoints with Antigravity's OAuth client:
 Google states that third-party access with a personal Antigravity login is not permitted.

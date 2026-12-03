@@ -152,28 +152,20 @@ def install_schedule(time_hhmm: str = "09:00") -> str:
     hh, mm = time_hhmm.split(":")
     system = platform.system()
     if system == "Windows":
-        tr = f"{self_command()} plan --quiet"
+        xml_path = paths.state_dir() / "schedule_task.xml"
+        xml_path.write_text(windows_task_xml(int(hh), int(mm)), encoding="utf-16")
         out = subprocess.run(
-            [
-                "schtasks",
-                "/Create",
-                "/F",
-                "/SC",
-                "DAILY",
-                "/TN",
-                TASK_NAME,
-                "/TR",
-                tr,
-                "/ST",
-                f"{int(hh):02d}:{int(mm):02d}",
-            ],
+            ["schtasks", "/Create", "/F", "/TN", TASK_NAME, "/XML", str(xml_path)],
             capture_output=True,
             text=True,
             check=False,
         )
         if out.returncode != 0:
             raise RuntimeError(out.stderr.strip() or out.stdout.strip())
-        return f"Windows Task Scheduler: '{TASK_NAME}' daily at {time_hhmm}"
+        return (
+            f"Windows Task Scheduler: '{TASK_NAME}' daily at {time_hhmm} "
+            "(runs on battery, catches up after a missed start)"
+        )
     line = f"{int(mm)} {int(hh)} * * * {self_command()} plan --quiet  # {TASK_NAME}"
     current = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
     lines = [ln for ln in current.stdout.splitlines() if TASK_NAME not in ln]
@@ -184,6 +176,48 @@ def install_schedule(time_hhmm: str = "09:00") -> str:
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip())
     return f"crontab: daily at {time_hhmm}"
+
+
+def windows_task_xml(hour: int, minute: int) -> str:
+    """Task definition: daily, runs on battery, and runs as soon as possible if a start was missed."""
+    from datetime import date
+    from xml.sax.saxutils import escape
+
+    start = f"{date.today().isoformat()}T{hour:02d}:{minute:02d}:00"
+    return f"""<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <RegistrationInfo><Description>Agent Manager daily plan refresh</Description></RegistrationInfo>
+  <Triggers>
+    <CalendarTrigger>
+      <StartBoundary>{start}</StartBoundary>
+      <Enabled>true</Enabled>
+      <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
+    </CalendarTrigger>
+  </Triggers>
+  <Principals>
+    <Principal id="Author"><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal>
+  </Principals>
+  <Settings>
+    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+    <StartWhenAvailable>true</StartWhenAvailable>
+    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+    <IdleSettings><StopOnIdleEnd>false</StopOnIdleEnd><RestartOnIdle>false</RestartOnIdle></IdleSettings>
+    <AllowStartOnDemand>true</AllowStartOnDemand>
+    <Enabled>true</Enabled>
+    <Hidden>false</Hidden>
+    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>
+    <Priority>7</Priority>
+  </Settings>
+  <Actions Context="Author">
+    <Exec>
+      <Command>{escape(sys.executable)}</Command>
+      <Arguments>-m agent_manager plan --quiet</Arguments>
+    </Exec>
+  </Actions>
+</Task>
+"""
 
 
 def uninstall_schedule() -> str:

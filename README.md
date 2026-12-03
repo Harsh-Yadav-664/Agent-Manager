@@ -90,7 +90,7 @@ reading, and finally to priority-only ordering. Full details are in
 |---|---|---|
 | Claude (Code + chat, one pool) | Claude Code status line hook (official) | opt-in OAuth usage endpoint, transcript estimate, manual |
 | Codex | `codex app-server` → `account/rateLimits/read` | latest session log snapshot, manual |
-| Antigravity | local language server `GetUserStatus` (127.0.0.1) | manual (copy from `agy` `/usage`) |
+| Antigravity | local language server `GetUserStatus` (127.0.0.1; token from the app's local discovery file on 2.34+) | official `agy /usage`, manual |
 | Anthropic API | Admin API cost report (`ANTHROPIC_ADMIN_KEY`) | manual spend |
 | OpenAI API | Admin API costs (`OPENAI_ADMIN_KEY`) | manual spend |
 

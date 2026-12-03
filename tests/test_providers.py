@@ -277,3 +277,118 @@ def test_collector_reuses_last_good_reading():
 
 def test_paths_respect_agm_home(tmp_path):
     assert paths.home() == Path(os.environ["AGM_HOME"])
+
+
+# ------------------------------------------------------------------ antigravity 2.34+
+
+
+def _write_hub(home, pid=4242, https=56712, http=56713, token="tok-123"):
+    d = home / ".gemini" / "antigravity" / "daemon"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"hub_{http}.json").write_text(
+        json.dumps({"pid": pid, "httpsPort": https, "httpPort": http, "csrfToken": token})
+    )
+
+
+def test_antigravity_2x_token_from_daemon_record(isolated_home, monkeypatch):
+    _write_hub(isolated_home)
+    server = antigravity.LanguageServer(pid=4242, csrf_token=None, ports=[55086, 56712, 56713])
+    antigravity._attach_daemon_record(server, "antigravity")
+    assert server.csrf_token == "tok-123"
+    assert server.ports[:2] == [56712, 56713]
+    assert server.source == "daemon:hub_56713.json"
+
+
+def test_antigravity_daemon_record_matched_by_port_when_pid_differs(isolated_home):
+    _write_hub(isolated_home, pid=1)
+    server = antigravity.LanguageServer(pid=999, csrf_token=None, ports=[56713])
+    antigravity._attach_daemon_record(server, None)
+    assert server.csrf_token == "tok-123"
+
+
+def test_antigravity_rejects_bad_records(isolated_home):
+    _write_hub(isolated_home, token="bad\x01token")
+    assert antigravity.read_daemon_records() == []
+    assert antigravity.daemon_dirs("../../etc")[0].parent.name == "antigravity"
+
+
+def test_antigravity_full_probe_with_daemon_token(isolated_home, monkeypatch):
+    _write_hub(isolated_home)
+    srv = antigravity.LanguageServer(pid=4242, csrf_token=None, ports=[56712])
+    antigravity._attach_daemon_record(srv, None)
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [srv])
+    seen = {}
+
+    def fake_post(port, method, csrf, timeout=3.0):
+        seen["csrf"] = csrf
+        return {
+            "userStatus": {
+                "cascadeModelConfigData": {
+                    "clientModelConfigs": [
+                        {
+                            "label": "Gemini Flash",
+                            "quotaInfo": {
+                                "remainingFraction": 0.6,
+                                "resetTime": "2099-01-01T00:00:00Z",
+                            },
+                        }
+                    ]
+                }
+            }
+        }
+
+    monkeypatch.setattr(antigravity, "_post", fake_post)
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert seen["csrf"] == "tok-123"
+    assert usage.quality == Quality.EXACT
+    assert usage.details["token_source"] == "daemon:hub_56713.json"
+
+
+def test_agy_usage_json_groups():
+    data = {
+        "command": {
+            "data": {
+                "groups": [
+                    {
+                        "name": "Gemini",
+                        "buckets": [
+                            {
+                                "name": "5h",
+                                "remainingFraction": 0.9,
+                                "resetTime": "2099-01-01T00:00:00Z",
+                            },
+                            {
+                                "name": "weekly",
+                                "remainingFraction": 0.4,
+                                "resetTime": "2099-01-05T00:00:00Z",
+                            },
+                        ],
+                    },
+                    {"name": "Claude + GPT", "buckets": [{"name": "weekly", "usedPercent": 75}]},
+                ]
+            }
+        }
+    }
+    windows = antigravity.parse_agy_usage(data, NOW)
+    names = {w.name: w.used for w in windows}
+    assert names["weekly:Gemini weekly"] == pytest.approx(0.6)
+    assert names["5h:Gemini 5h"] == pytest.approx(0.1)
+    assert names["weekly:Claude + GPT weekly"] == pytest.approx(0.75)
+    from agent_manager.models import ProviderUsage
+
+    u = ProviderUsage(provider="antigravity", quality=Quality.EXACT, windows=windows)
+    assert u.budget_window().used == pytest.approx(0.75)  # most constrained weekly bucket
+    assert u.short_window().used == pytest.approx(0.1)
+
+
+def test_antigravity_falls_back_to_agy(monkeypatch):
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [])
+    monkeypatch.setattr(
+        antigravity,
+        "from_agy_cli",
+        lambda at: antigravity.ProviderUsage(
+            provider="antigravity", quality=Quality.EXACT, source="agy-cli-usage"
+        ),
+    )
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.source == "agy-cli-usage"
