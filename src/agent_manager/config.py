@@ -22,6 +22,7 @@ class ProviderConfig(BaseModel):
     launch: str | None = None
     # subscription-only
     allow_oauth_probe: bool = False  # Claude: opt-in, see docs/DATA_SOURCES.md
+    use_cli: bool = True  # read usage from the vendor CLI (claude/agy /usage) when apps are closed
     capacity_tokens_weekly: float | None = None  # calibrated automatically
     # api-only
     monthly_budget_usd: float | None = None
@@ -93,7 +94,13 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
     ),
     "antigravity": ProviderConfig(
         display_name="Antigravity",
-        models={"high": "Gemini Pro (High)", "mid": "Gemini Pro (Low)", "low": "Gemini Flash"},
+        # `agy models` ids (Dec 2026); used for `agy --model` and quick asks
+        models={
+            "high": "gemini-4-hydrogen-high",
+            "mid": "gemini-4-hydrogen-medium",
+            "low": "gemini-4-hydrogen-low",
+        },
+        launch="agy --model {model}",
     ),
     "anthropic-api": ProviderConfig(
         enabled=False,
@@ -141,7 +148,8 @@ providers:
     launch: 'codex -c model_reasoning_effort="{model}"'
   antigravity:
     enabled: true
-    models: {high: "Gemini Pro (High)", mid: "Gemini Pro (Low)", low: "Gemini Flash"}
+    models: {high: gemini-4-hydrogen-high, mid: gemini-4-hydrogen-medium, low: gemini-4-hydrogen-low}  # `agy models`
+    launch: "agy --model {model}"
   anthropic-api:
     enabled: false
     kind: api

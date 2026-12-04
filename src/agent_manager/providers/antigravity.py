@@ -28,7 +28,7 @@ from agent_manager import paths
 from agent_manager.config import ProviderConfig
 from agent_manager.models import ProviderUsage, Quality, Window, now
 from agent_manager.providers import manual
-from agent_manager.providers._util import dig, parse_time
+from agent_manager.providers._util import FIVE_HOURS, WEEK, cli_probes_enabled, dig, parse_time
 
 AGY_TIMEOUT = 40
 RPC_PREFIX = "/exa.language_server_pb.LanguageServerService/"
@@ -150,6 +150,19 @@ def _attach_daemon_record(server: LanguageServer, app_data_dir: str | None) -> N
     server.ports = preferred + [p for p in server.ports if p not in preferred]
 
 
+def _is_live_hub(pid: int) -> bool:
+    """A discovery record's PID is only trusted if it still belongs to Antigravity.
+
+    Records from earlier runs stay on disk and Windows reuses PIDs, so `pid_exists` alone
+    would point us at an unrelated process.
+    """
+    try:
+        name = psutil.Process(pid).name().lower()
+    except (psutil.Error, OSError):
+        return False
+    return "language_server" in name or name.startswith(("agy", "antigravity"))
+
+
 def find_servers() -> list[LanguageServer]:
     servers: list[LanguageServer] = []
     for proc in psutil.process_iter(["pid", "name", "cmdline"]):
@@ -175,7 +188,7 @@ def find_servers() -> list[LanguageServer]:
         # Process listing can be restricted; live discovery records still identify the hub.
         for rec in read_daemon_records():
             pid = rec.get("pid")
-            if isinstance(pid, int) and psutil.pid_exists(pid):
+            if isinstance(pid, int) and _is_live_hub(pid):
                 servers.append(
                     LanguageServer(
                         pid=pid,
@@ -204,28 +217,34 @@ def find_agy() -> str | None:
             base / "Antigravity" / "agy.exe",
             base / "Programs" / "Antigravity" / "resources" / "bin" / "agy.exe",
         ]
-    candidates += [paths.user_home() / ".local" / "bin" / "agy"]
+    home = paths.user_home()
+    candidates += [
+        home / ".gemini" / "bin" / "agy.exe",  # where the official installer puts it
+        home / ".gemini" / "bin" / "agy",
+        home / ".local" / "bin" / "agy",
+    ]
     return next((str(c) for c in candidates if c.is_file()), None)
 
 
+def _used_fraction(item: dict[str, Any]) -> float | None:
+    fraction = item.get("remainingFraction", item.get("remaining_fraction"))
+    if fraction is not None:
+        return 1 - float(fraction)
+    for key in ("remainingPercent", "percentRemaining", "remaining_percent"):
+        if item.get(key) is not None:
+            return 1 - float(item[key]) / 100
+    for key in ("usedPercent", "percentUsed", "used_percent", "utilization"):
+        if item.get(key) is not None:
+            return float(item[key]) / 100
+    return None
+
+
 def _window_from_group(label: str, item: dict[str, Any], at: datetime) -> Window | None:
-    used: float | None = None
-    if item.get("remainingFraction") is not None:
-        used = 1 - float(item["remainingFraction"])
-    else:
-        for key in ("remainingPercent", "percentRemaining", "remaining_percent"):
-            if item.get(key) is not None:
-                used = 1 - float(item[key]) / 100
-                break
-        else:
-            for key in ("usedPercent", "percentUsed", "used_percent", "utilization"):
-                if item.get(key) is not None:
-                    used = float(item[key]) / 100
-                    break
+    used = _used_fraction(item)
     if used is None:
         return None
     resets = None
-    for key in ("resetTime", "resetsAt", "resetAt", "reset_at", "resets_at"):
+    for key in ("resetTime", "reset_time", "resetsAt", "resetAt", "reset_at", "resets_at"):
         resets = parse_time(item.get(key))
         if resets:
             break
@@ -241,8 +260,89 @@ def _window_from_group(label: str, item: dict[str, Any], at: datetime) -> Window
     return Window(name=prefix + label, used=used, resets_at=resets, label=label)
 
 
+WINDOW_KINDS = {"weekly": ("weekly:", WEEK), "5h": ("5h:", FIVE_HOURS)}
+
+
+def _find_groups(obj: Any) -> list[dict[str, Any]] | None:
+    """The first `groups` list of quota groups (each with `buckets`) anywhere in the payload."""
+    if isinstance(obj, dict):
+        groups = obj.get("groups")
+        if isinstance(groups, list) and any(
+            isinstance(g, dict) and isinstance(g.get("buckets"), list) for g in groups
+        ):
+            return groups
+        for v in obj.values():
+            found = _find_groups(v)
+            if found is not None:
+                return found
+    elif isinstance(obj, list):
+        for v in obj:
+            found = _find_groups(v)
+            if found is not None:
+                return found
+    return None
+
+
+def _bucket_kind(bucket: dict[str, Any]) -> str | None:
+    window = str(bucket.get("window") or "").lower()
+    if window in WINDOW_KINDS:
+        return window
+    text = " ".join(
+        str(bucket.get(k) or "") for k in ("id", "bucketId", "name", "displayName")
+    ).lower()
+    if "week" in text:
+        return "weekly"
+    if "5h" in text or "five hour" in text or "5-hour" in text:
+        return "5h"
+    return None
+
+
+def parse_quota_groups(data: Any, at: datetime) -> list[Window]:
+    """Group quota from `RetrieveUserQuotaSummary` (camelCase) or `agy /usage` (snake_case).
+
+    Verified shape (Antigravity 2.35 / agy 1.5, Dec 2026): groups[] with displayName|name and
+    buckets[] with window ("weekly" | "5h"), remainingFraction|remaining_fraction and
+    resetTime|reset_time. Models in a group share its weekly and 5-hour limits.
+    """
+    groups = _find_groups(data)
+    if not groups:
+        return []
+    windows: list[Window] = []
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        gname = str(group.get("displayName") or group.get("name") or "").strip() or "Antigravity"
+        for bucket in group.get("buckets") or []:
+            if not isinstance(bucket, dict):
+                continue
+            kind = _bucket_kind(bucket)
+            if kind is None:
+                continue
+            prefix, length = WINDOW_KINDS[kind]
+            resets = parse_time(bucket.get("resetTime", bucket.get("reset_time")))
+            used = _used_fraction(bucket)
+            if used is None:
+                # proto3 drops zero values: a reset time without a fraction means exhausted.
+                used = 1.0 if resets else 0.0
+            if resets is not None and resets <= at:
+                used, resets = 0.0, None
+            windows.append(
+                Window(
+                    name=prefix + gname,
+                    used=used,
+                    resets_at=resets,
+                    length_seconds=length,
+                    label=f"{gname} · {'weekly' if kind == 'weekly' else '5-hour'}",
+                )
+            )
+    return windows
+
+
 def parse_agy_usage(data: Any, at: datetime) -> list[Window]:
-    """Walk agy's JSON and turn every labelled quota entry into a window."""
+    """Quota windows from agy / quota-summary JSON: known group shape first, then a generic walk."""
+    grouped = parse_quota_groups(data, at)
+    if grouped:
+        return grouped
     windows: list[Window] = []
 
     def walk(obj: Any, parent_label: str = "") -> None:
@@ -280,6 +380,9 @@ def has_weekly(usage: ProviderUsage) -> bool:
 
 
 def from_agy_cli(at: datetime) -> ProviderUsage | None:
+    """Official `agy -p /usage`: a local command (0 tokens) that works with the app closed."""
+    if not cli_probes_enabled():
+        raise RuntimeError("CLI probes disabled (AGM_DISABLE_CLI_PROBES)")
     binary = find_agy()
     if not binary:
         raise FileNotFoundError("agy CLI not found")
@@ -408,10 +511,10 @@ def collect(name: str, cfg: ProviderConfig) -> ProviderUsage:
     at = now()
     errors: list[str] = []
     result: ProviderUsage | None = None
-    for label, source in (
-        ("local language server", from_language_server),
-        ("agy /usage", from_agy_cli),
-    ):
+    sources = [("local language server", from_language_server)]
+    if cfg.use_cli:
+        sources.append(("agy /usage", from_agy_cli))
+    for label, source in sources:
         try:
             result = source(at)
         except Exception as exc:
@@ -422,6 +525,7 @@ def collect(name: str, cfg: ProviderConfig) -> ProviderUsage:
         result is not None
         and result.source.startswith("language-server")
         and not has_weekly(result)
+        and cfg.use_cli
     ):
         # Weekly buckets missing from the local server: take them from the official CLI.
         try:

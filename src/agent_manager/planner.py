@@ -7,6 +7,7 @@ budget window (weekly quota for subscriptions, monthly USD cap for APIs).
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -59,6 +60,13 @@ class Deferred(BaseModel):
     at_risk: bool = False
 
 
+class WindowView(BaseModel):
+    name: str
+    label: str
+    used: float
+    resets_at: datetime | None = None
+
+
 class ProviderSummary(BaseModel):
     provider: str
     name: str
@@ -76,6 +84,8 @@ class ProviderSummary(BaseModel):
     pace: float | None = None  # used / elapsed; >1 = burning faster than even
     label: str | None = None
     notes: list[str] = Field(default_factory=list)
+    windows: list[WindowView] = Field(default_factory=list)
+    fetched_at: datetime | None = None
 
 
 class Plan(BaseModel):
@@ -132,10 +142,14 @@ class Pool:
 def _model_window(usage: ProviderUsage, model: str | None) -> Window | None:
     if not model:
         return None
-    m = model.lower()
+
+    def norm(text: str) -> str:  # "gemini-4-hydrogen-high" ~ "Gemini 4 Hydrogen (High)"
+        return re.sub(r"[^a-z0-9]", "", text.lower())
+
+    m = norm(model)
     for w in usage.windows:
         if w.name.startswith("model:") and w.label:
-            lab = w.label.lower()
+            lab = norm(w.label)
             if m in lab or lab in m:
                 return w
     return None
@@ -173,7 +187,14 @@ class _Pools:
     def get(self, provider: str, tier: str) -> Pool:
         cfg = self.config.providers[provider]
         usage = self.usages.get(provider) or ProviderUsage(provider=provider, kind=cfg.kind)
-        window = _model_window(usage, cfg.models.get(tier)) or usage.budget_window()
+        # A shared weekly/monthly limit governs when there is one; per-model entries (Antigravity)
+        # are short windows and only bound the plan when nothing longer is known.
+        has_long = any(
+            w.name in ("weekly", "monthly") or w.name.startswith("weekly:") for w in usage.windows
+        )
+        window = (None if has_long else _model_window(usage, cfg.models.get(tier))) or (
+            usage.budget_window()
+        )
         key = (provider, window.name if window else "unknown")
         if key not in self._pools:
             self._pools[key] = _make_pool(provider, cfg, usage, window, self.config, self.at)
@@ -459,6 +480,16 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
                 pace=pace,
                 label=w.label if w else None,
                 notes=notes,
+                windows=[
+                    WindowView(
+                        name=x.name,
+                        label=x.label or x.name.split(":", 1)[-1],
+                        used=x.used,
+                        resets_at=x.resets_at,
+                    )
+                    for x in usage.windows
+                ],
+                fetched_at=usage.fetched_at if usage.quality != Quality.UNKNOWN else None,
             )
         )
         seen.add(name)

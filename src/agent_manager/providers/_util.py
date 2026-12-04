@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import os
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,11 @@ from agent_manager.models import Window
 UTC = timezone.utc
 FIVE_HOURS = 5 * 3600
 WEEK = 7 * 24 * 3600
+
+
+def cli_probes_enabled() -> bool:
+    """Vendor CLI probes (claude/agy /usage) can be switched off, e.g. in tests or CI."""
+    return os.environ.get("AGM_DISABLE_CLI_PROBES", "").lower() not in ("1", "true", "yes")
 
 
 def parse_time(value: Any) -> datetime | None:

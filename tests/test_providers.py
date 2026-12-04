@@ -371,9 +371,9 @@ def test_agy_usage_json_groups():
     }
     windows = antigravity.parse_agy_usage(data, NOW)
     names = {w.name: w.used for w in windows}
-    assert names["weekly:Gemini weekly"] == pytest.approx(0.6)
-    assert names["5h:Gemini 5h"] == pytest.approx(0.1)
-    assert names["weekly:Claude + GPT weekly"] == pytest.approx(0.75)
+    assert names["weekly:Gemini"] == pytest.approx(0.6)
+    assert names["5h:Gemini"] == pytest.approx(0.1)
+    assert names["weekly:Claude + GPT"] == pytest.approx(0.75)
     from agent_manager.models import ProviderUsage
 
     u = ProviderUsage(provider="antigravity", quality=Quality.EXACT, windows=windows)
@@ -465,3 +465,134 @@ def test_antigravity_weekly_from_agy_when_server_lacks_it(isolated_home, monkeyp
     usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
     assert usage.budget_window().used == pytest.approx(0.5)
     assert usage.details["group_quota"] == "agy-cli-usage"
+
+
+# ------------------------------------------------------------------ real payloads (Dec 2026)
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _fixture(name: str):
+    return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
+
+
+def test_real_quota_summary_from_language_server():
+    """RetrieveUserQuotaSummary as Antigravity 2.35.2 returned it on the owner's laptop."""
+    windows = antigravity.parse_agy_usage(_fixture("antigravity_quota_summary.json"), NOW)
+    by = {w.name: w for w in windows}
+    assert set(by) == {"weekly:Gemini Models", "5h:Gemini Models"}
+    weekly = by["weekly:Gemini Models"]
+    assert weekly.used == pytest.approx(1 - 0.8040866)
+    assert weekly.resets_at.isoformat() == "2026-12-08T13:56:56+00:00"
+    assert weekly.length_seconds == 7 * 24 * 3600
+    assert weekly.label == "Gemini Models · weekly"
+    assert by["5h:Gemini Models"].used == pytest.approx(1 - 0.9570563)
+
+
+def test_real_agy_usage_snake_case():
+    """`agy --output-format json -p /usage` (agy 1.5.1) uses snake_case keys."""
+    windows = antigravity.parse_agy_usage(_fixture("agy_usage.json"), NOW)
+    by = {w.name: w for w in windows}
+    assert set(by) == {"weekly:Gemini Models", "5h:Gemini Models"}
+    assert by["weekly:Gemini Models"].used == pytest.approx(1 - 0.8040866255760193)
+    assert by["5h:Gemini Models"].used == pytest.approx(0.0)
+    from agent_manager.models import ProviderUsage
+
+    u = ProviderUsage(provider="antigravity", quality=Quality.EXACT, windows=windows)
+    assert u.budget_window().name == "weekly:Gemini Models"
+
+
+def test_agy_cli_end_to_end_with_real_output(monkeypatch):
+    monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
+    raw = (FIXTURES / "agy_usage.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(antigravity, "find_agy", lambda: "agy")
+    monkeypatch.setattr(
+        antigravity.subprocess,
+        "run",
+        lambda *a, **k: antigravity.subprocess.CompletedProcess(a, 0, stdout=raw, stderr=""),
+    )
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [])
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.quality == Quality.EXACT
+    assert usage.source == "agy-cli-usage"
+    assert usage.budget_window().used == pytest.approx(0.196, abs=0.001)
+
+
+def test_find_agy_in_gemini_bin(isolated_home, monkeypatch):
+    monkeypatch.setattr(antigravity.shutil, "which", lambda name: None)
+    monkeypatch.delenv("ANTIGRAVITY_CLI_PATH", raising=False)
+    target = isolated_home / ".gemini" / "bin" / ("agy.exe" if os.name == "nt" else "agy")
+    target.parent.mkdir(parents=True)
+    target.write_text("")
+    assert antigravity.find_agy() == str(target)
+
+
+def test_stale_daemon_record_pid_is_ignored(isolated_home, monkeypatch):
+    """A leftover hub_*.json whose PID now belongs to another process is not a server."""
+    _write_hub(isolated_home, os.getpid())  # this pytest process: alive, not Antigravity
+    monkeypatch.setattr(antigravity.psutil, "process_iter", lambda attrs=None: iter(()))
+    assert antigravity.find_servers() == []
+
+
+def test_claude_cli_usage_text():
+    result = _fixture("claude_usage.json")["result"]
+    windows = claude.parse_cli_usage(result, NOW)
+    by = {w.name: w for w in windows}
+    assert by["5h"].used == pytest.approx(0.37)
+    assert by["weekly"].used == pytest.approx(0.74)
+    # 1:30am Asia/Kolkata on Dec 5 = 20:00 UTC Dec 4 (local time if no tz database)
+    assert by["weekly"].resets_at.day in (4, 5)
+    assert by["weekly"].resets_at > NOW
+    assert by["weekly"].length_seconds == 7 * 24 * 3600
+
+
+def test_claude_cli_scoped_week_and_bare_time():
+    text = (
+        "Current session: 5% used · resets 9pm (UTC)\n"
+        "Current week (all models): 10% used · resets Dec 9, 9:00am (UTC)\n"
+        "Current week (Opus only): 40% used · resets Dec 9, 9:00am (UTC)\n"
+    )
+    by = {w.name: w for w in claude.parse_cli_usage(text, NOW)}
+    assert by["weekly"].used == pytest.approx(0.10)
+    assert by["weekly:Opus only"].used == pytest.approx(0.40)
+    if (
+        by["5h"].resets_at.tzinfo is not None
+        and by["5h"].resets_at.utcoffset().total_seconds() == 0
+    ):
+        assert by["5h"].resets_at.hour == 21
+
+
+def test_claude_reset_rolls_into_next_year():
+    from datetime import datetime, timezone
+
+    late_dec = datetime(2026, 12, 30, 12, tzinfo=timezone.utc)
+    dt = claude.parse_reset_text("Jan 2, 1:00am (UTC)", late_dec)
+    assert dt.year == 2027
+
+
+def test_claude_collect_uses_cli_when_no_fresh_statusline(monkeypatch):
+    monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
+    raw = (FIXTURES / "claude_usage.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(claude, "find_claude", lambda: "claude")
+    monkeypatch.setattr(
+        claude.subprocess,
+        "run",
+        lambda *a, **k: claude.subprocess.CompletedProcess(a, 0, stdout=raw, stderr=""),
+    )
+    usage = claude.collect("claude", default_config().providers["claude"])
+    assert usage.quality == Quality.EXACT
+    assert usage.source == "claude-cli-usage"
+    assert usage.window("weekly").used == pytest.approx(0.74)
+
+
+def test_claude_cli_ignores_model_answers(monkeypatch):
+    monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
+    fake = json.dumps({"result": "Current week (all models): 1% used", "type": "result"})
+    monkeypatch.setattr(claude, "find_claude", lambda: "claude")
+    monkeypatch.setattr(
+        claude.subprocess,
+        "run",
+        lambda *a, **k: claude.subprocess.CompletedProcess(a, 0, stdout=fake, stderr=""),
+    )
+    with pytest.raises(RuntimeError, match="local command"):
+        claude.from_cli(NOW)

@@ -1,7 +1,8 @@
 """Claude subscription usage (Claude Code, claude.ai chat and Desktop share one pool).
 
-Order: status line hook (exact, official) -> OAuth usage endpoint (exact, opt-in)
--> local transcript estimate (estimated) -> manual.
+Order: fresh status line snapshot (exact) -> `claude -p /usage` (exact, official CLI, works
+with no Claude Code session open, 0 tokens) -> older status line snapshot -> OAuth usage
+endpoint (exact, opt-in) -> local transcript estimate (estimated) -> manual.
 """
 
 from __future__ import annotations
@@ -9,7 +10,10 @@ from __future__ import annotations
 import json
 import os
 import platform
+import re
+import shutil
 import subprocess
+import tempfile
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -23,6 +27,7 @@ from agent_manager.providers import manual
 from agent_manager.providers._util import (
     FIVE_HOURS,
     WEEK,
+    cli_probes_enabled,
     dig,
     iter_jsonl,
     parse_time,
@@ -32,6 +37,8 @@ from agent_manager.providers._util import (
 
 OAUTH_USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
 STATUSLINE_MAX_AGE = timedelta(days=7)
+STATUSLINE_FRESH = timedelta(minutes=30)
+CLI_TIMEOUT = 40
 
 
 def claude_dir() -> Path:
@@ -60,12 +67,12 @@ def parse_statusline_rate_limits(rate_limits: dict[str, Any], at: datetime) -> l
     return windows
 
 
-def from_statusline(at: datetime) -> ProviderUsage | None:
+def from_statusline(at: datetime, max_age: timedelta = STATUSLINE_MAX_AGE) -> ProviderUsage | None:
     data = store.read_json(paths.claude_statusline_cache())
     if not isinstance(data, dict) or not data.get("rate_limits"):
         return None
     received = parse_time(data.get("received_at")) or at
-    if at - received > STATUSLINE_MAX_AGE:
+    if at - received > max_age:
         return None
     windows = parse_statusline_rate_limits(data["rate_limits"], at)
     if not windows:
@@ -94,6 +101,134 @@ def record_statusline(payload: dict[str, Any]) -> None:
             "model": dig(payload, "model", "id"),
             "cwd": payload.get("cwd"),
         },
+    )
+
+
+# ------------------------------------------------------------------ claude CLI (/usage)
+
+USAGE_LINE = re.compile(
+    r"^Current (?P<kind>session|week)(?: \((?P<scope>[^)]*)\))?:\s*(?P<pct>\d+(?:\.\d+)?)%\s*used"
+    r"(?:\s*[·•-]\s*resets\s+(?P<when>.+?))?\s*$",
+    re.IGNORECASE,
+)
+WHEN = re.compile(
+    r"^(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?"
+    r"\s*(?P<ampm>am|pm)?\s*(?:\((?P<tz>[^)]+)\))?$",
+    re.IGNORECASE,
+)
+MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+
+def _zone(name: str | None):
+    if name:
+        try:
+            from zoneinfo import ZoneInfo
+
+            return ZoneInfo(name.strip())
+        except Exception:  # unknown zone or no tz database: the CLI prints local time
+            pass
+    return datetime.now().astimezone().tzinfo
+
+
+def parse_reset_text(text: str | None, at: datetime) -> datetime | None:
+    """'Dec 5, 1:30am (Asia/Kolkata)' or '7:20pm (Asia/Kolkata)' -> the next such moment."""
+    if not text:
+        return None
+    m = WHEN.match(text.strip())
+    if not m:
+        return None
+    tz = _zone(m.group("tz"))
+    local_now = at.astimezone(tz)
+    hour, minute = int(m.group("h")), int(m.group("m") or 0)
+    ampm = (m.group("ampm") or "").lower()
+    if ampm == "pm" and hour < 12:
+        hour += 12
+    if ampm == "am" and hour == 12:
+        hour = 0
+    if m.group("mon"):
+        month = MONTHS.index(m.group("mon").lower()[:3]) + 1
+        dt = local_now.replace(
+            month=month, day=int(m.group("day")), hour=hour, minute=minute, second=0, microsecond=0
+        )
+        if dt < local_now - timedelta(days=2):
+            dt = dt.replace(year=dt.year + 1)  # "Jan 2" read in late December
+    else:
+        dt = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
+        if dt < local_now:
+            dt += timedelta(days=1)
+    return dt
+
+
+def parse_cli_usage(text: str, at: datetime) -> list[Window]:
+    """Parse the text Claude Code's `/usage` command prints.
+
+    Verified with Claude Code 2.1 (Dec 2026):
+      Current session: 37% used · resets Dec 4, 7:20pm (Asia/Kolkata)
+      Current week (all models): 74% used · resets Dec 5, 1:30am (Asia/Kolkata)
+    """
+    windows: list[Window] = []
+    for line in text.splitlines():
+        m = USAGE_LINE.match(line.strip())
+        if not m:
+            continue
+        used = float(m.group("pct")) / 100
+        resets = parse_reset_text(m.group("when"), at)
+        scope = (m.group("scope") or "").strip()
+        if m.group("kind").lower() == "session":
+            name, length, label = "5h", FIVE_HOURS, None
+        elif not scope or scope.lower() in ("all models", "all"):
+            name, length, label = "weekly", WEEK, None
+        else:
+            name, length, label = f"weekly:{scope}", WEEK, f"weekly ({scope})"
+        if any(w.name == name for w in windows):
+            continue
+        windows.append(
+            Window(name=name, used=used, resets_at=resets, length_seconds=length, label=label)
+        )
+    return windows
+
+
+def find_claude() -> str | None:
+    found = shutil.which("claude")
+    if found:
+        return found
+    home = paths.user_home()
+    for c in (home / ".local" / "bin" / "claude.exe", home / ".local" / "bin" / "claude"):
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def from_cli(at: datetime) -> ProviderUsage | None:
+    """Run Claude Code's own `/usage` command headless. Local command: no model call, 0 tokens."""
+    if not cli_probes_enabled():
+        raise RuntimeError("CLI probes disabled (AGM_DISABLE_CLI_PROBES)")
+    binary = find_claude()
+    if not binary:
+        raise FileNotFoundError("claude CLI not found")
+    out = subprocess.run(
+        [binary, "-p", "/usage", "--output-format", "json"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=CLI_TIMEOUT,
+        cwd=tempfile.gettempdir(),
+        stdin=subprocess.DEVNULL,
+        check=False,
+    )
+    try:
+        data = json.loads(out.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError) as exc:
+        raise RuntimeError(f"claude /usage gave no JSON (exit {out.returncode})") from exc
+    # Only trust the local command; if /usage ever reached the model, its answer is not data.
+    if data.get("local_command") != "usage" or data.get("is_error"):
+        raise RuntimeError("claude /usage did not run as a local command")
+    windows = parse_cli_usage(str(data.get("result") or ""), at)
+    if not windows:
+        raise RuntimeError("claude /usage output had no usage lines")
+    return ProviderUsage(
+        provider="claude", quality=Quality.EXACT, source="claude-cli-usage", windows=windows
     )
 
 
@@ -254,9 +389,18 @@ def collect(name: str, cfg: ProviderConfig) -> ProviderUsage:
     at = now()
     errors: list[str] = []
 
-    result = from_statusline(at)
+    result = from_statusline(at, STATUSLINE_FRESH)
+
+    if result is None and cfg.use_cli:
+        try:
+            result = from_cli(at)
+        except Exception as exc:  # missing CLI, timeout, changed output: fall through
+            errors.append(f"claude /usage: {exc}")
+
     if result is None:
-        errors.append("status line hook: no recent snapshot (run `agm hook install claude`)")
+        result = from_statusline(at)
+        if result is None:
+            errors.append("status line hook: no recent snapshot (run `agm hook install claude`)")
 
     if result is None and cfg.allow_oauth_probe:
         try:

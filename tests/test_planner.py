@@ -181,6 +181,7 @@ def test_antigravity_tier_uses_matching_model_window():
     from agent_manager.models import Window
 
     cfg = make_config(providers=("antigravity",))
+    cfg.providers["antigravity"].models = {"high": "gemini-pro-high", "low": "Gemini Flash"}
     usage = ProviderUsage(
         provider="antigravity",
         quality=Quality.EXACT,
@@ -206,3 +207,30 @@ def test_antigravity_tier_uses_matching_model_window():
     plan = make_plan(cfg, [usage], tasks, at=NOW)
     planned = {a.task_id for a in plan.today + plan.this_window}
     assert "lo" in planned and "hi" not in planned
+
+
+def test_antigravity_weekly_group_beats_per_model_windows():
+    """With a shared weekly limit known, a nearly-free per-model 5h entry must not drive the plan."""
+    from agent_manager.models import Window
+
+    cfg = make_config(providers=("antigravity",))
+    usage = ProviderUsage(
+        provider="antigravity",
+        quality=Quality.EXACT,
+        windows=[
+            Window(
+                name="model:Gemini 4 Hydrogen (Low)",
+                used=0.0,
+                label="Gemini 4 Hydrogen (Low)",
+                resets_at=NOW + timedelta(hours=3),
+            ),
+            Window(
+                name="weekly:Gemini Models",
+                used=0.95,
+                resets_at=NOW + timedelta(days=4),
+                length_seconds=7 * 24 * 3600,
+            ),
+        ],
+    )
+    plan = make_plan(cfg, [usage], [Task(id="lo", title="lo", tier="low", size="M")], at=NOW)
+    assert [d.task_id for d in plan.deferred] == ["lo"]  # weekly is (nearly) used up

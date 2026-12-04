@@ -22,6 +22,7 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
+    monkeypatch.setenv("AGM_DISABLE_CLI_PROBES", "1")  # never run the real claude / agy
     (tmp_path / "agm" / "state").mkdir(parents=True)
     return home
 
