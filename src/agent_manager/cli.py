@@ -232,6 +232,65 @@ def doctor() -> None:
             console.print(f"[yellow]{u.provider}[/yellow]: {hints[u.provider]}")
 
 
+@app.command()
+def ask(
+    prompt: str,
+    tier: str = typer.Option("low", "--tier", "-t", help="low | mid | high"),
+    agent: str | None = typer.Option(None, "--agent", "-a", help="Force an agent."),
+    run: bool = typer.Option(False, "--run", help="Run it now, headless and read-only."),
+    open_: bool = typer.Option(False, "--open", help="Open an interactive session with it."),
+) -> None:
+    """Route a one-off prompt to the agent with the most room, and optionally run it."""
+    from agent_manager import launcher
+
+    route = service.route_ask(prompt, tier=tier, agent=agent)
+    if not route.get("ok"):
+        console.print("[red]No agent available:[/red] " + "; ".join(route.get("reasons", [])))
+        raise typer.Exit(1)
+    cost = route.get("cost")
+    print(
+        f"-> {route['name']} ({route['tier']} tier"
+        + (f", {route['model']}" if route.get("model") else "")
+        + (f", ~{float(cost) * 100:.0f}% of its window" if cost is not None else "")
+        + ")"
+    )
+    print(f"   why: {route['reason']}")
+    if not route.get("installed"):
+        print(f"   {route['agent']} CLI is not installed on this machine")
+        raise typer.Exit(1)
+    if run:
+        r = launcher.run_headless(str(route["agent"]), route.get("model"), prompt)
+        print(f"\n{r.output}\n\n[{'ok' if r.ok else 'failed'} in {r.seconds}s: {r.command}]")
+        raise typer.Exit(0 if r.ok else 1)
+    if open_:
+        r = launcher.open_session(str(route["agent"]), route.get("model"), prompt, None)
+        print(r.output)
+        return
+    print("   add --run to run it here (read-only) or --open for an interactive session")
+
+
+@app.command("open")
+def open_agent(
+    agent: str,
+    task_id: str | None = typer.Option(None, "--task", help="Seed with a task, open its repo."),
+    tier: str = typer.Option("mid", "--tier", "-t"),
+) -> None:
+    """Open an agent in a new terminal window (Windows), optionally on a task."""
+    from agent_manager import launcher
+
+    cfg = config_mod.load()
+    if agent not in launcher.AGENTS:
+        raise typer.BadParameter(f"one of {', '.join(launcher.AGENTS)}")
+    prompt, folder = None, None
+    if task_id:
+        task = tasks_mod.find(tasks_mod.load(), task_id)
+        if task is None:
+            raise typer.BadParameter(f"no task {task_id}")
+        prompt, folder, tier = task.title, cfg.project(task.project).repo, task.tier
+    model = cfg.providers[agent].models.get(tier) if agent in cfg.providers else None
+    print(launcher.open_session(agent, model, prompt, folder).output)
+
+
 # ------------------------------------------------------------------ tasks
 
 

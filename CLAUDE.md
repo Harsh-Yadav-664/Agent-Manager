@@ -12,6 +12,11 @@ before changing behaviour. This file holds what those don't: how to work here an
 .\.venv\Scripts\agm.exe doctor      # live check of every data source on this machine
 ```
 
+Reinstalling while Claude Code's `agent-manager` MCP server runs fails with WinError 32 on
+`.venv\Scripts\agm.exe` (the launcher is locked). The package itself still installs; delete the
+leftover `.venv\Lib\site-packages\~gent_manager-*.dist-info` and run `pip check`. Code changes
+need no reinstall (editable install); only dependency changes do.
+
 CI (`.github/workflows/ci.yml`) runs ruff + pytest on Windows/macOS/Linux, Python 3.10 and 3.13.
 Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo).
 
@@ -33,16 +38,18 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
   `rich.markup.escape`.
 - Add a test for every parser change, with a sample payload.
 
-## State (verified on the owner's Windows laptop, 2026-12-03)
+## State (verified on the owner's Windows laptop, 2026-12-04)
 
-- Claude: exact via status line hook. Codex: exact via `codex app-server` (owner doesn't use
-  Codex; may be disabled in config). Antigravity desktop 2.35.2: exact via local language server,
-  token from `~/.gemini/antigravity/daemon/hub_<port>.json`.
+- All three agents read **exact with their apps closed**: Claude via `claude -p /usage`
+  (status line hook when a session is open), Codex via `codex app-server`, Antigravity via
+  `agy -p /usage` (local language server + `hub_<port>.json` token when the app is open).
+  Owner doesn't use Codex; it may be disabled in config.
+- Real payloads for every Antigravity and Claude CLI parser are in `tests/fixtures/`.
 - Daily schedule installed from XML (runs on battery, catches up after a missed start).
+- Tests never run real vendor CLIs: `conftest.py` sets `AGM_DISABLE_CLI_PROBES=1`.
 
 ## Open items
 
-1. Confirm Antigravity weekly buckets appear in `agm usage` (`weekly:...` rows) after commit
-   9c646df; the local `RetrieveUserQuotaSummary` method name is unverified. Fallback is
-   `agy /usage`, whose JSON shape is also unverified — capture real output into a test fixture.
-2. Roadmap in docs/SPEC.md (team mode, API routing proxy, more agents, tray app).
+1. ~~Antigravity weekly buckets~~ — verified 2026-12-04, fixtures added.
+2. Ideas and research not built yet: `docs/IDEAS.md`. Read it before starting new features.
+3. Roadmap in docs/SPEC.md (team mode, API routing proxy, more agents, tray app).

@@ -139,3 +139,101 @@ def test_mcp_config_keeps_toml_header():
     res = _invoke("mcp", "config")
     assert "[mcp_servers.agent-manager]" in res.output
     assert '"mcpServers"' in res.output
+
+
+# ------------------------------------------------------------------ quick ask / launcher
+
+
+def _usage_cache(**used):
+    from datetime import timedelta
+
+    from agent_manager.models import ProviderUsage, Quality, Window, now
+
+    store.save_usage(
+        [
+            ProviderUsage(
+                provider=name,
+                quality=Quality.EXACT,
+                source="test",
+                windows=[
+                    Window(
+                        name="weekly",
+                        used=u,
+                        resets_at=now() + timedelta(days=3),
+                        length_seconds=7 * 86400,
+                    )
+                ],
+            )
+            for name, u in used.items()
+        ]
+    )
+
+
+def test_route_ask_picks_agent_with_most_room(monkeypatch):
+    from agent_manager import launcher, service
+
+    _usage_cache(claude=0.8, codex=0.1, antigravity=0.5)
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: f"C:/bin/{agent}.exe")
+    r = service.route_ask("summarise this error", tier="low")
+    assert r["ok"] and r["agent"] == "codex" and r["installed"]
+    forced = service.route_ask("x", tier="low", agent="claude")
+    assert forced["agent"] == "claude"
+
+
+def test_headless_commands_keep_prompt_off_the_command_line():
+    from agent_manager import launcher
+
+    argv, stdin = launcher.headless_command("claude", "claude.exe", "haiku")
+    assert stdin and "plan" in argv and "haiku" in argv
+    argv, stdin = launcher.headless_command("codex", "codex.exe", "low")
+    assert stdin and argv[-1] == "-" and "read-only" in argv
+    argv, stdin = launcher.headless_command("antigravity", "agy.exe", None)
+    assert not stdin and argv[-1] == "-p" and "plan" in argv
+
+
+def test_headless_refuses_prompt_args_for_shell_shims(monkeypatch):
+    from agent_manager import launcher
+
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: "C:/x/agy.cmd")
+    with pytest.raises(RuntimeError, match="shell script"):
+        launcher.run_headless("antigravity", None, "hello & del *")
+    assert launcher.interactive_command("claude", "claude.cmd", None, "hi & x") == ["claude.cmd"]
+
+
+def test_run_headless_feeds_prompt_on_stdin(monkeypatch):
+    from agent_manager import launcher
+
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen.update(argv=argv, input=kw.get("input"), cwd=kw.get("cwd"))
+        return launcher.subprocess.CompletedProcess(argv, 0, stdout="OK\n", stderr="")
+
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: "claude.exe")
+    monkeypatch.setattr(launcher.subprocess, "run", fake_run)
+    r = launcher.run_headless("claude", "haiku", "  say OK  ")
+    assert r.ok and r.output == "OK"
+    assert seen["input"] == "say OK" and "say OK" not in seen["argv"]
+    assert seen["cwd"].name == "asks"
+
+
+def test_dashboard_agent_endpoints(dashboard_url, monkeypatch):
+    from agent_manager import launcher
+
+    _usage_cache(claude=0.2, codex=0.9, antigravity=0.9)
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: f"{agent}.exe")
+    monkeypatch.setattr(
+        launcher,
+        "run_headless",
+        lambda agent, model, prompt: launcher.RunResult(agent, True, "done: " + prompt, 0.1, "x"),
+    )
+    status, route = _req(dashboard_url + "/api/route", {"prompt": "hi", "tier": "low"})
+    assert status == 200 and route["agent"] == "claude"
+    status, out = _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"})
+    assert out["output"] == "done: hi"
+    with pytest.raises(urllib.error.HTTPError) as err:
+        _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"}, header=False)
+    assert err.value.code == 403
+    with pytest.raises(urllib.error.HTTPError) as err:
+        _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "bash"})
+    assert err.value.code == 400

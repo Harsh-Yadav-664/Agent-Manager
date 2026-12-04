@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any
 
-from agent_manager import service
+from agent_manager import launcher, service
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task, now
 
@@ -74,6 +74,9 @@ class Handler(BaseHTTPRequestHandler):
         # Custom header + host check: blocks cross-site requests and DNS rebinding.
         if not self._host_ok() or self.headers.get("X-AGM") != "1":
             return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+        # Long-running agent calls stay outside the plan lock.
+        if self.path in ("/api/route", "/api/ask", "/api/open"):
+            return self._agent_call()
         try:
             with _lock:
                 if self.path == "/api/refresh":
@@ -113,6 +116,34 @@ class Handler(BaseHTTPRequestHandler):
         except (KeyError, ValueError) as exc:
             return self._json({"error": str(exc)}, 400)
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+
+    def _agent_call(self) -> None:
+        b = self._body()
+        prompt = str(b.get("prompt") or "").strip()
+        tier = b.get("tier") if b.get("tier") in ("low", "mid", "high") else "low"
+        agent = b.get("agent") if b.get("agent") in launcher.AGENTS else None
+        try:
+            if self.path == "/api/route":
+                return self._json(service.route_ask(prompt, tier=tier, agent=agent))
+            if self.path == "/api/ask":
+                if not prompt or agent is None:
+                    return self._json({"error": "prompt and agent are required"}, 400)
+                model = b.get("model") or None
+                return self._json(launcher.as_dict(launcher.run_headless(agent, model, prompt)))
+            # /api/open: interactive session, optionally for a task (opens in its repo)
+            if agent is None:
+                return self._json({"error": "agent is required"}, 400)
+            folder = None
+            if b.get("task_id"):
+                task = tasks_mod.find(tasks_mod.load(), str(b["task_id"]))
+                if task is None:
+                    return self._json({"error": "no such task"}, 404)
+                folder = service.project_folder(task.project)
+                prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
+            result = launcher.open_session(agent, b.get("model") or None, prompt or None, folder)
+            return self._json(launcher.as_dict(result))
+        except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
+            return self._json({"error": str(exc)}, 400)
 
 
 def serve(port: int = 7878, open_browser: bool = True) -> None:

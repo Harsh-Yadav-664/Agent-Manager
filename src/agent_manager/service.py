@@ -131,3 +131,47 @@ def finish_task(
         )
     )
     return task
+
+
+# ------------------------------------------------------------------ quick asks
+
+
+def route_ask(
+    prompt: str, tier: str = "low", size: str = "S", agent: str | None = None
+) -> dict[str, object]:
+    """Pick the agent for a one-off prompt with the same planner rules as tasks.
+
+    The ask is planned as an urgent, unsaved task next to the open tasks, so it only takes
+    quota the plan can spare. Nothing is written.
+    """
+    from agent_manager import launcher
+
+    cfg = config_mod.load()
+    usages = collector.cached_or_collect(cfg)
+    probe = Task(
+        title=prompt.strip()[:80] or "quick ask",
+        project="quick-ask",
+        priority=1,
+        size=size,
+        tier=tier,
+        agents=[agent] if agent else [a for a in launcher.AGENTS if a in cfg.enabled_providers()],
+    )
+    plan = make_plan(cfg, usages, tasks_mod.load() + [probe])
+    a = next((x for x in plan.today + plan.this_window if x.task_id == probe.id), None)
+    if a is None:
+        d = next((x for x in plan.deferred if x.task_id == probe.id), None)
+        return {"ok": False, "reasons": d.reasons if d else ["no agent available"]}
+    return {
+        "ok": True,
+        "agent": a.provider,
+        "name": a.provider_name,
+        "model": a.model,
+        "tier": a.tier,
+        "cost": a.cost,
+        "reason": a.reason,
+        "installed": launcher.find_binary(a.provider) is not None,
+    }
+
+
+def project_folder(project: str) -> str | None:
+    return config_mod.load().project(project).repo

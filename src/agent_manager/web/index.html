@@ -6,187 +6,399 @@
 <title>Agent Manager</title>
 <style>
   :root {
-    --bg: #f6f7f9; --panel: #ffffff; --ink: #14171c; --muted: #646b76; --line: #e3e6eb;
-    --used: #3a4250; --plan: #5b7cfa; --free: #e9edf3; --ok: #1f9d55; --warn: #c27c0e;
-    --crit: #d03b3b; --info: #2f6fd6; --chip: #eef1f5; --accent: #14171c; --accent-ink: #fff;
+    --page: #f9f9f9; --surface: #ffffff; --ink: #191919; --ink-2: #666666; --line: #e7e7e7;
+    --axis: #c2c2c2; --accent: #257de0; --good: #0aac23; --warning: #fbb315; --serious: #f18a59;
+    --critical: #dc3c3d; --good-ink: #006c10; --warn-ink: #8a5a00; --crit-ink: #b42323;
+    --chip: #f1f1f1; --shadow: 0 1px 2px rgba(0,0,0,.04), 0 2px 8px rgba(0,0,0,.04);
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      --bg: #0f1115; --panel: #171a20; --ink: #e8eaee; --muted: #98a0ab; --line: #272b33;
-      --used: #c7ccd4; --plan: #7d97ff; --free: #242831; --chip: #222630; --accent: #e8eaee;
-      --accent-ink: #0f1115;
+      --page: #0b0b0b; --surface: #191919; --ink: #efefef; --ink-2: #9c9c9c; --line: #303030;
+      --axis: #474747; --accent: #338ced; --good-ink: #53c556; --warn-ink: #fbb315;
+      --crit-ink: #ff7b7b; --chip: #242424; --shadow: none;
     }
   }
   * { box-sizing: border-box; }
-  body { margin: 0; background: var(--bg); color: var(--ink);
-    font: 14px/1.45 ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
-  .wrap { max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }
-  header { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
-  header h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
-  header .meta { color: var(--muted); font-size: 13px; }
-  header .spacer { flex: 1; }
-  button { font: inherit; border: 1px solid var(--line); background: var(--panel); color: var(--ink);
-    padding: 6px 12px; border-radius: 8px; cursor: pointer; }
-  button:hover { border-color: var(--muted); }
-  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-  button.small { padding: 3px 9px; font-size: 12px; }
-  button:disabled { opacity: .5; cursor: progress; }
-  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
-    margin: 30px 0 10px; font-weight: 600; }
-  .alerts { display: grid; gap: 8px; }
-  .alert { padding: 10px 12px; border-radius: 8px; background: var(--panel); border: 1px solid var(--line);
-    border-left: 4px solid var(--info); }
-  .alert.critical { border-left-color: var(--crit); }
-  .alert.warning { border-left-color: var(--warn); }
-  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 12px; }
-  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
-  .card .top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
-  .card .name { font-weight: 600; }
-  .big { font-size: 28px; font-weight: 650; letter-spacing: -0.02em; margin: 6px 0 2px; }
-  .sub { color: var(--muted); font-size: 12.5px; }
-  .bar { position: relative; height: 10px; background: var(--free); border-radius: 5px; overflow: hidden;
-    margin: 10px 0 8px; display: flex; }
-  .bar .u { background: var(--used); }
-  .bar .p { background: repeating-linear-gradient(45deg, var(--plan), var(--plan) 4px,
-    color-mix(in srgb, var(--plan) 70%, transparent) 4px, color-mix(in srgb, var(--plan) 70%, transparent) 8px); }
-  .chip { display: inline-block; padding: 1px 8px; border-radius: 999px; background: var(--chip);
-    font-size: 11.5px; color: var(--muted); white-space: nowrap; }
-  .chip.exact { color: var(--ok); } .chip.estimated { color: var(--warn); }
-  .chip.unknown { color: var(--crit); } .chip.manual { color: var(--info); }
-  .chip.p0 { color: #fff; background: var(--crit); } .chip.p1 { color: #fff; background: var(--warn); }
-  .legend { display: flex; gap: 12px; font-size: 12px; color: var(--muted); margin-top: 8px; }
-  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px;
-    vertical-align: -1px; }
-  table { width: 100%; border-collapse: collapse; background: var(--panel); border: 1px solid var(--line);
-    border-radius: 12px; overflow: hidden; }
-  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 12px; color: var(--muted); font-weight: 600; }
-  tr:last-child td { border-bottom: 0; }
-  td .t { font-weight: 600; }
-  td .why { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
-  td code { font-size: 12px; background: var(--chip); padding: 1px 6px; border-radius: 5px; }
-  td.actions { white-space: nowrap; text-align: right; }
-  .empty { color: var(--muted); padding: 14px; background: var(--panel); border: 1px dashed var(--line);
+  body { margin: 0; background: var(--page); color: var(--ink);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 20px 20px 64px; }
+
+  /* header */
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; flex-wrap: wrap; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .status { color: var(--ink-2); font-size: 13px; }
+  .grow { flex: 1; }
+  button { font: inherit; border: 1px solid var(--line); background: var(--surface); color: var(--ink);
+    padding: 6px 12px; border-radius: 8px; cursor: pointer; white-space: nowrap; }
+  button:hover { border-color: var(--axis); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  button.ghost { background: transparent; border-color: transparent; color: var(--ink-2); }
+  button.ghost:hover { color: var(--ink); border-color: var(--line); }
+  button.sm { padding: 3px 9px; font-size: 12.5px; }
+  button:disabled { opacity: .55; cursor: progress; }
+  button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 1px; }
+  input, select, textarea { font: inherit; color: var(--ink); background: var(--surface);
+    border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; min-width: 0; }
+
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--shadow); }
+  h2 { font-size: 13px; font-weight: 650; margin: 0 0 10px; display: flex; align-items: center; gap: 8px; }
+  h2 .count { color: var(--ink-2); font-weight: 500; }
+  .muted { color: var(--ink-2); } .small { font-size: 12.5px; }
+
+  /* alerts */
+  .alerts { display: grid; gap: 6px; margin-bottom: 14px; }
+  .alert { display: flex; gap: 10px; align-items: flex-start; padding: 9px 12px; border-radius: 10px;
+    background: var(--surface); border: 1px solid var(--line); font-size: 13.5px; }
+  .alert b { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; min-width: 62px; }
+  .alert.critical b { color: var(--crit-ink); } .alert.warning b { color: var(--warn-ink); }
+  .alert.info b { color: var(--accent); }
+
+  /* quick ask */
+  .ask { padding: 14px; margin-bottom: 18px; }
+  .ask textarea { width: 100%; resize: vertical; min-height: 64px; border: 0; padding: 4px 2px;
+    font-size: 15px; background: transparent; }
+  .ask textarea:focus-visible { outline: none; }
+  .ask .bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line);
+    padding-top: 10px; margin-top: 6px; }
+  .seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  .seg button { border: 0; border-radius: 0; padding: 5px 11px; font-size: 13px; color: var(--ink-2); }
+  .seg button[aria-pressed="true"] { background: var(--chip); color: var(--ink); font-weight: 600; }
+  .route { font-size: 13px; color: var(--ink-2); }
+  .route b { color: var(--ink); }
+  .result { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; display: none; }
+  .result pre { white-space: pre-wrap; word-break: break-word; margin: 6px 0 0; max-height: 420px; overflow: auto;
+    font: 13px/1.5 ui-monospace, "Cascadia Code", Consolas, monospace; background: var(--page);
+    border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+
+  /* agents */
+  .agents { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;
+    margin-bottom: 22px; }
+  .agent { padding: 14px 14px 12px; display: flex; flex-direction: column; gap: 6px; }
+  .agent .top { display: flex; align-items: center; gap: 8px; }
+  .agent .name { font-weight: 650; }
+  .badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--ink-2); }
+  .badge i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--axis); }
+  .badge.live i { background: var(--good); } .badge.cached i { background: var(--warning); }
+  .badge.manual i { background: var(--accent); } .badge.unknown i { background: var(--critical); }
+  .hero { display: flex; align-items: baseline; gap: 6px; margin-top: 2px; }
+  .hero .num { font-size: 30px; font-weight: 650; letter-spacing: -.02em; line-height: 1.1; }
+  .meter { height: 8px; border-radius: 4px; display: flex; gap: 2px; overflow: hidden;
+    background: color-mix(in srgb, var(--fill, var(--accent)) 16%, var(--surface)); }
+  .meter > span { display: block; height: 100%; border-radius: 4px; }
+  .meter .used { background: var(--fill, var(--accent)); }
+  .meter .plan { background: repeating-linear-gradient(135deg, var(--fill, var(--accent)) 0 3px,
+    transparent 3px 6px); opacity: .6; }
+  .meter.thin { height: 4px; }
+  .row { display: flex; justify-content: space-between; gap: 10px; font-size: 12.5px; color: var(--ink-2); }
+  .row b { color: var(--ink); font-weight: 600; }
+  .row > span:last-child { white-space: nowrap; text-align: right; }
+  .sev-ok { --fill: var(--accent); } .sev-warn { --fill: var(--warning); } .sev-crit { --fill: var(--critical); }
+  details.windows summary { cursor: pointer; font-size: 12.5px; color: var(--ink-2); list-style: none; }
+  details.windows summary::-webkit-details-marker { display: none; }
+  details.windows summary::before { content: "▸ "; } details.windows[open] summary::before { content: "▾ "; }
+  details.windows .w { margin-top: 7px; }
+  .note { font-size: 12px; color: var(--ink-2); border-left: 2px solid var(--line); padding-left: 8px; }
+  .agent .actions { display: flex; gap: 6px; margin-top: 4px; }
+
+  /* plan + side */
+  .main { display: grid; grid-template-columns: minmax(0, 1fr) 320px; gap: 18px; align-items: start; }
+  @media (max-width: 960px) { .main { grid-template-columns: 1fr; } }
+  .tabs { display: flex; gap: 4px; margin-bottom: 10px; border-bottom: 1px solid var(--line); }
+  .tabs button { border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: none;
+    padding: 7px 10px; color: var(--ink-2); }
+  .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); font-weight: 600; }
+  .addtask { display: flex; gap: 8px; padding: 10px; margin-bottom: 10px; flex-wrap: wrap; }
+  .addtask input[name=title] { flex: 1 1 260px; }
+  .addtask .more { display: none; gap: 8px; flex-wrap: wrap; width: 100%; align-items: center; }
+  .addtask.open .more { display: flex; }
+  .tasks { display: grid; gap: 8px; }
+  .task { padding: 11px 12px; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 12px; }
+  .task .title { font-weight: 600; }
+  .task .meta { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font-size: 12.5px; color: var(--ink-2); }
+  .chip { display: inline-block; padding: 0 7px; border-radius: 999px; background: var(--chip); font-size: 12px;
+    color: var(--ink-2); }
+  .chip.p0 { background: var(--critical); color: #fff; } .chip.p1 { background: var(--warning); color: #0b0b0b; }
+  .task .acts { display: flex; gap: 4px; align-items: start; flex-wrap: wrap; justify-content: flex-end; }
+  .task .why { grid-column: 1 / -1; font-size: 12.5px; color: var(--ink-2); }
+  .empty { padding: 22px; text-align: center; color: var(--ink-2); border: 1px dashed var(--line);
     border-radius: 12px; }
-  form.add { display: grid; grid-template-columns: 2fr 1fr .7fr 1fr .6fr .7fr; gap: 8px;
-    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
-  form.add .row2 { grid-column: 1 / -1; display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
-  input, select { font: inherit; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
-    background: var(--bg); color: var(--ink); min-width: 0; }
-  label.cb { color: var(--muted); font-size: 13px; }
-  .err { color: var(--crit); margin-left: 8px; }
-  @media (max-width: 760px) { form.add { grid-template-columns: 1fr 1fr; } td.hide-sm, th.hide-sm { display: none; } }
+  .side { display: grid; gap: 14px; }
+  .side .panel { padding: 14px; }
+  .links { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+  .links li a { font-weight: 600; } .links li div { font-size: 12.5px; color: var(--ink-2); }
+  .tips { margin: 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); display: grid; gap: 4px; }
+  code { font: 12px ui-monospace, Consolas, monospace; background: var(--chip); padding: 1px 5px; border-radius: 4px; }
+  .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--ink);
+    color: var(--page); padding: 8px 14px; border-radius: 8px; font-size: 13px; opacity: 0; transition: opacity .2s;
+    pointer-events: none; max-width: 90vw; }
+  .toast.show { opacity: 1; }
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <h1>Agent Manager</h1>
-    <span class="meta" id="gen"></span>
-    <span class="spacer"></span>
-    <span class="err" id="err"></span>
-    <button class="primary" id="refresh">Refresh usage &amp; plan</button>
+    <span class="status" id="status">Loading…</span>
+    <span class="grow"></span>
+    <button id="refresh" title="Read every agent's quota again (about 15 s)">↻ Refresh usage</button>
   </header>
 
-  <div class="alerts" id="alerts"></div>
+  <div class="alerts" id="alerts" role="status"></div>
 
-  <h2>Budgets</h2>
-  <div class="cards" id="cards"></div>
-  <div class="legend"><span><i style="background:var(--used)"></i>used</span>
-    <span><i style="background:var(--plan)"></i>planned</span>
-    <span><i style="background:var(--free)"></i>free</span></div>
+  <section class="panel ask" aria-label="Quick ask">
+    <label for="prompt" class="sr">One-off prompt</label>
+    <textarea id="prompt" placeholder="Ask something one-off… it goes to the agent with the most room. Ctrl+Enter to send, / to focus."></textarea>
+    <div class="bar">
+      <div class="seg" role="group" aria-label="How hard is it?" id="tier">
+        <button type="button" data-tier="low" aria-pressed="true" title="Small question, cheapest model">Quick</button>
+        <button type="button" data-tier="mid" aria-pressed="false" title="Normal model">Normal</button>
+        <button type="button" data-tier="high" aria-pressed="false" title="Strongest model">Deep</button>
+      </div>
+      <select id="askAgent" aria-label="Agent"><option value="">Best agent</option></select>
+      <span class="route" id="route"></span>
+      <span class="grow"></span>
+      <button id="openAsk" title="Open an interactive session in a new terminal with this prompt">Open in terminal</button>
+      <button class="primary" id="ask">Ask</button>
+    </div>
+    <div class="result" id="result">
+      <div class="row"><span id="resultHead"></span><button class="ghost sm" id="copy">Copy</button></div>
+      <pre id="resultText"></pre>
+    </div>
+  </section>
 
-  <h2>Today</h2><div id="today"></div>
-  <h2>Later this window</h2><div id="later"></div>
-  <div id="deferredWrap"></div>
+  <section aria-label="Agents">
+    <div class="agents" id="agents"></div>
+  </section>
 
-  <h2>Add task</h2>
-  <form class="add" id="add">
-    <input name="title" placeholder="What needs doing?" required>
-    <input name="project" placeholder="project" value="general">
-    <select name="priority"><option>P0</option><option>P1</option><option selected>P2</option><option>P3</option></select>
-    <input name="deadline" type="date">
-    <select name="size"><option>S</option><option selected>M</option><option>L</option><option>XL</option></select>
-    <select name="tier"><option value="low">low tier</option><option value="mid" selected>mid tier</option><option value="high">high tier</option></select>
-    <div class="row2"><span class="sub">Agents (none = any):</span><span id="agentBoxes"></span>
-      <span class="spacer" style="flex:1"></span><button class="primary" type="submit">Add</button></div>
-  </form>
+  <div class="main">
+    <section aria-label="Plan">
+      <form class="panel addtask" id="add" autocomplete="off">
+        <input name="title" placeholder="Add a task and press Enter" aria-label="Task title" required>
+        <button type="button" class="ghost" id="more" aria-expanded="false">Details</button>
+        <button class="primary" type="submit">Add</button>
+        <div class="more">
+          <input name="project" placeholder="project" value="general" aria-label="Project" size="12">
+          <select name="priority" aria-label="Priority"><option value="P0">P0 urgent</option><option value="P1">P1 high</option><option value="P2" selected>P2 normal</option><option value="P3">P3 low</option></select>
+          <label class="small muted">due <input name="deadline" type="date" aria-label="Deadline"></label>
+          <select name="size" aria-label="Size"><option value="S">small</option><option value="M" selected>medium</option><option value="L">large</option><option value="XL">x-large</option></select>
+          <select name="tier" aria-label="Model tier"><option value="low">cheap model</option><option value="mid" selected>normal model</option><option value="high">strongest model</option></select>
+          <span class="small muted">agents:</span><span id="agentBoxes"></span>
+        </div>
+      </form>
+      <div class="tabs" role="tablist" id="tabs"></div>
+      <div class="tasks" id="tasks"></div>
+    </section>
+
+    <aside class="side">
+      <section class="panel" aria-label="Save tokens">
+        <h2>Spend fewer tokens</h2>
+        <ul class="links">
+          <li><a href="https://github.com/DietrichGebert/ponytail" target="_blank" rel="noopener">Ponytail</a>
+            <div>Claude Code skill: the agent writes only the code a task needs. Independent tests found real but smaller savings than claimed.</div></li>
+          <li><a href="https://github.com/JuliusBrussee/caveman" target="_blank" rel="noopener">Caveman</a>
+            <div>Terse answer style that cuts output tokens.</div></li>
+          <li><a href="https://github.com/rtk-ai/rtk" target="_blank" rel="noopener">RTK (Rust Token Killer)</a>
+            <div>Shrinks shell command output before the agent reads it.</div></li>
+          <li><a href="https://github.com/ryoppippi/ccusage" target="_blank" rel="noopener">ccusage</a>
+            <div>Local reports of where your Claude Code and Codex tokens went.</div></li>
+          <li><a href="https://github.com/nadimtuhin/claude-token-optimizer" target="_blank" rel="noopener">claude-token-optimizer</a>
+            <div>Keeps CLAUDE.md small and measures start-up tokens.</div></li>
+          <li><a href="https://github.com/topics/token-optimization" target="_blank" rel="noopener">More on GitHub →</a>
+            <div>The token-optimization topic, sorted by stars.</div></li>
+        </ul>
+      </section>
+      <section class="panel" aria-label="Habits">
+        <h2>Habits that save quota</h2>
+        <ol class="tips">
+          <li>Start fresh when you switch tasks: <code>/clear</code></li>
+          <li>Compact long sessions before a break: <code>/compact</code></li>
+          <li>See what fills the context: <code>/context</code></li>
+          <li>Use <b>Quick</b> above for one-off questions instead of a big session.</li>
+        </ol>
+      </section>
+    </aside>
+  </div>
 </div>
+<div class="toast" id="toast" role="status"></div>
 <script>
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const pct = (v) => v == null ? "—" : Math.round(v * 100) + "%";
-function until(iso) {
-  if (!iso) return "—";
-  const ms = new Date(iso) - new Date();
+const AGENT_CLI = ["claude", "codex", "antigravity"];
+let plan = null, tab = "today", tier = "low";
+
+function dur(ms) {
   if (ms <= 0) return "now";
-  const h = Math.floor(ms / 3.6e6), d = Math.floor(h / 24);
-  return d >= 1 ? `${d}d ${h % 24}h` : `${h}h ${Math.floor(ms / 6e4) % 60}m`;
+  const m = Math.floor(ms / 6e4), h = Math.floor(m / 60), d = Math.floor(h / 24);
+  return d >= 1 ? `${d}d ${h % 24}h` : h >= 1 ? `${h}h ${m % 60}m` : `${m}m`;
 }
+const until = (iso) => iso ? dur(new Date(iso) - new Date()) : "—";
+const ago = (iso) => !iso ? "" : (new Date() - new Date(iso)) < 6e4 ? "just now" : dur(new Date() - new Date(iso)) + " ago";
+function when(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+}
+const sev = (used) => used == null ? "sev-ok" : used >= 0.9 ? "sev-crit" : used >= 0.7 ? "sev-warn" : "sev-ok";
+function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 3500); }
+
 async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-AGM": "1" }, body: JSON.stringify(body) };
   const r = await fetch(path, opt);
-  const data = await r.json();
+  const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || r.statusText);
   return data;
 }
-function cards(plan) {
-  $("#cards").innerHTML = plan.providers.map((p) => {
-    const used = p.used ?? 0, planned = Math.min(p.allocated ?? 0, Math.max(0, 1 - used));
-    const left = p.remaining == null ? "?" : pct(p.remaining);
-    const short = p.short_used != null ? ` · 5h ${pct(p.short_used)}` : "";
-    const pace = p.pace != null ? ` · pace ${p.pace.toFixed(1)}x` : "";
-    const notes = (p.notes || []).slice(0, 2).map((n) => `<div class="sub">${esc(n)}</div>`).join("");
-    return `<div class="card"><div class="top"><span class="name">${esc(p.name)}</span>
-      <span class="chip ${p.quality}">${p.quality === "exact" ? "live" : esc(p.quality)}</span></div>
-      <div class="big">${left} <span class="sub">left</span></div>
-      <div class="bar"><div class="u" style="width:${used * 100}%"></div><div class="p" style="width:${planned * 100}%"></div></div>
-      <div class="sub">${p.plannable != null ? pct(p.plannable) + " plannable" : "usage unknown"} · resets in ${until(p.resets_at)}${short}${pace}</div>
-      ${p.label ? `<div class="sub">${esc(p.label)}</div>` : ""}${notes}</div>`;
-  }).join("") || `<div class="empty">No agents enabled. Edit config.yaml.</div>`;
+
+// ---------------------------------------------------------------- agents
+function badge(p) {
+  const age = p.fetched_at ? (new Date() - new Date(p.fetched_at)) / 6e4 : null;
+  if (p.quality === "exact" && age != null && age > 30) return `<span class="badge cached"><i></i>cached · ${esc(ago(p.fetched_at))}</span>`;
+  const map = { exact: ["live", "live"], estimated: ["cached", "estimated"], manual: ["manual", "entered by hand"], unknown: ["unknown", "no data"] };
+  const [cls, label] = map[p.quality] || ["unknown", p.quality];
+  return `<span class="badge ${cls}" title="${esc(p.source)}"><i></i>${label}</span>`;
 }
-function rows(list, empty) {
-  if (!list.length) return `<div class="empty">${empty}</div>`;
-  return `<table><tr><th>Task</th><th class="hide-sm">Project</th><th>Agent</th><th class="hide-sm">Cost</th><th></th></tr>` +
-    list.map((a) => `<tr><td><div class="t">${esc(a.title)}</div>
-      <div class="why"><span class="chip p${a.priority}">P${a.priority}</span> ${a.deadline ? "due " + esc(a.deadline) + " · " : ""}${esc(a.reason)}</div>
-      ${a.launch ? `<div class="why"><code>${esc(a.launch)}</code></div>` : ""}</td>
-      <td class="hide-sm">${esc(a.project)}</td>
-      <td>${esc(a.provider_name)}<div class="why">${esc(a.tier)} · ${esc(a.model || "")}</div></td>
-      <td class="hide-sm">${a.cost == null ? "?" : pct(a.cost)}${a.uses_reserve ? '<div class="why">reserve</div>' : ""}</td>
-      <td class="actions"><button class="small" data-id="${esc(a.task_id)}" data-s="doing">Start</button>
-        <button class="small" data-id="${esc(a.task_id)}" data-s="done">Done</button>
-        <button class="small" data-id="${esc(a.task_id)}" data-s="blocked">Block</button></td></tr>`).join("") + `</table>`;
+function meter(used, planned, cls = "") {
+  const u = Math.min(1, used ?? 0), pl = Math.min(Math.max(0, 1 - u), planned ?? 0);
+  return `<div class="meter ${cls} ${sev(used)}" role="img" aria-label="${pct(used)} used${pl ? ", " + pct(pl) + " planned" : ""}">
+    ${u > 0 ? `<span class="used" style="width:${u * 100}%"></span>` : ""}${pl > 0.002 ? `<span class="plan" style="width:${pl * 100}%"></span>` : ""}</div>`;
 }
-function render(plan) {
-  $("#gen").textContent = "updated " + new Date(plan.generated_at).toLocaleString();
-  $("#alerts").innerHTML = plan.alerts.map((a) => `<div class="alert ${a.level}">${esc(a.message)}</div>`).join("");
-  cards(plan);
-  $("#today").innerHTML = rows(plan.today, "Nothing scheduled for today.");
-  $("#later").innerHTML = rows(plan.this_window, "Nothing else queued.");
-  $("#deferredWrap").innerHTML = plan.deferred.length ? `<h2>Deferred</h2><table><tr><th>Task</th><th>Why</th><th></th></tr>` +
-    plan.deferred.map((d) => `<tr><td><div class="t">${esc(d.title)}</div><div class="why">${esc(d.project)} · P${d.priority}${d.deadline ? " · due " + esc(d.deadline) : ""}${d.at_risk ? " · <b>deadline at risk</b>" : ""}</div></td>
-      <td class="why">${d.reasons.map(esc).join("<br>")}</td>
-      <td class="actions"><button class="small" data-id="${esc(d.task_id)}" data-s="done">Done</button></td></tr>`).join("") + `</table>` : "";
-  $("#agentBoxes").innerHTML = plan.providers.map((p) => `<label class="cb"><input type="checkbox" name="agents" value="${esc(p.provider)}"> ${esc(p.provider)}</label>`).join(" ");
+function windowRow(w) {
+  return `<div class="w"><div class="row"><span>${esc(w.label)}</span><span><b>${pct(w.used)}</b> used${w.resets_at ? " · resets " + until(w.resets_at) : ""}</span></div>${meter(w.used, 0, "thin")}</div>`;
+}
+function renderAgents() {
+  const el = $("#agents");
+  if (!plan.providers.length) { el.innerHTML = `<div class="empty">No agents enabled. Edit config.yaml.</div>`; return; }
+  el.innerHTML = plan.providers.map((p) => {
+    const known = p.used != null;
+    const pace = p.pace == null ? "" : p.pace > 1.15 ? `burning ${p.pace.toFixed(1)}× faster than even` : p.pace < 0.6 ? "well under pace: use it or lose it" : "on pace";
+    const shortRow = p.short_used != null ? `<div class="row"><span>5-hour window</span><span><b>${pct(p.short_used)}</b> used · resets ${until(p.short_resets_at)}</span></div>${meter(p.short_used, 0, "thin")}` : "";
+    const isMain = (w) => p.label ? w.label === p.label : (w.name === "weekly" || w.name === "monthly");
+    const isShort = (w) => (w.name === "5h" || w.name.startsWith("5h:")) && w.used === p.short_used && w.resets_at === p.short_resets_at;
+    const extra = (p.windows || []).filter((w) => !isMain(w) && !isShort(w));
+    const notes = (p.notes || []).slice(0, 2).map((n) => `<div class="note">${esc(n)}</div>`).join("");
+    const canOpen = AGENT_CLI.includes(p.provider);
+    return `<article class="panel agent" aria-label="${esc(p.name)}">
+      <div class="top"><span class="name">${esc(p.name)}</span><span class="grow"></span>${badge(p)}</div>
+      <div class="hero"><span class="num">${known ? pct(p.remaining) : "?"}</span><span class="muted">${known ? "left" : "usage unknown"}${p.label ? " · " + esc(p.label) : ""}</span></div>
+      ${known ? meter(p.used, p.allocated) : ""}
+      ${known ? `<div class="row"><span>resets in <b>${until(p.resets_at)}</b> <span class="muted">(${esc(when(p.resets_at))})</span></span><span title="Share the planner may still assign, after the reserve">${p.plannable != null ? pct(p.plannable) + " plannable" : ""}</span></div>` : ""}
+      ${pace ? `<div class="row"><span>${esc(pace)}</span></div>` : ""}
+      ${shortRow}
+      ${extra.length ? `<details class="windows"><summary>${extra.length} more limit${extra.length > 1 ? "s" : ""}</summary>${extra.map(windowRow).join("")}</details>` : ""}
+      ${notes}
+      ${canOpen ? `<div class="actions"><button class="sm" data-open="${esc(p.provider)}" title="Open ${esc(p.name)} in a new terminal">Open ${esc(p.provider)}</button></div>` : ""}
+    </article>`;
+  }).join("");
+}
+
+// ---------------------------------------------------------------- tasks
+function taskCard(a, kind) {
+  const due = a.deadline ? `<span>due ${esc(a.deadline)}</span>` : "";
+  const agent = kind === "deferred" ? "" : `<span>→ <b>${esc(a.provider_name)}</b> ${esc(a.model || a.tier)}${a.cost != null ? " · " + pct(a.cost) + " of window" : ""}${a.uses_reserve ? " · uses reserve" : ""}</span>`;
+  const why = kind === "deferred" ? (a.reasons || []).map(esc).join(" · ") : esc(a.reason);
+  const id = esc(a.task_id);
+  const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}" title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
+  return `<article class="panel task">
+    <div><div class="title">${esc(a.title)}</div>
+      <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
+    <div class="acts">${open}<button class="sm" data-id="${id}" data-s="doing">Start</button><button class="sm" data-id="${id}" data-s="done">Done</button>${kind !== "deferred" ? `<button class="sm ghost" data-id="${id}" data-s="blocked">Block</button>` : ""}</div>
+    ${why ? `<div class="why">${why}</div>` : ""}
+  </article>`;
+}
+function renderTasks() {
+  const lists = { today: plan.today, later: plan.this_window, deferred: plan.deferred, blocked: plan.blocked.map((b) => ({ title: b })) };
+  const names = { today: "Today", later: "Later this week", deferred: "Can't fit", blocked: "Blocked" };
+  $("#tabs").innerHTML = Object.keys(lists).filter((k) => k === "today" || k === "later" || lists[k].length)
+    .map((k) => `<button role="tab" aria-selected="${k === tab}" data-tab="${k}">${names[k]} <span class="muted">${lists[k].length}</span></button>`).join("");
+  const list = lists[tab] || [];
+  const empty = { today: "Nothing for today. Add a task above, or use Ask for one-off work.", later: "Nothing else queued.", deferred: "Everything fits.", blocked: "Nothing blocked." };
+  $("#tasks").innerHTML = !list.length ? `<div class="empty">${empty[tab]}</div>`
+    : tab === "blocked" ? list.map((b) => `<div class="panel task"><div class="title">${esc(b.title)}</div></div>`).join("")
+    : list.map((a) => taskCard(a, tab)).join("");
+}
+
+function render(p) {
+  plan = p;
+  const live = p.providers.filter((x) => x.quality === "exact").length;
+  $("#status").textContent = `Plan ${ago(p.generated_at)} · ${live}/${p.providers.length} agents live`;
+  $("#alerts").innerHTML = p.alerts.slice(0, 4).map((a) => `<div class="alert ${a.level}"><b>${a.level === "critical" ? "Urgent" : a.level === "warning" ? "Heads-up" : "Tip"}</b><span>${esc(a.message)}</span></div>`).join("");
+  renderAgents(); renderTasks();
+  const sel = $("#askAgent"), cur = sel.value;
+  sel.innerHTML = `<option value="">Best agent</option>` + p.providers.filter((x) => AGENT_CLI.includes(x.provider)).map((x) => `<option value="${esc(x.provider)}">${esc(x.name)}</option>`).join("");
+  sel.value = cur;
+  $("#agentBoxes").innerHTML = p.providers.map((x) => `<label class="small"><input type="checkbox" name="agents" value="${esc(x.provider)}"> ${esc(x.provider)}</label>`).join(" ");
 }
 async function run(fn, btn) {
-  $("#err").textContent = ""; if (btn) btn.disabled = true;
-  try { render(await fn()); } catch (e) { $("#err").textContent = e.message; } finally { if (btn) btn.disabled = false; }
+  if (btn) btn.disabled = true;
+  try { render(await fn()); } catch (e) { toast(e.message); } finally { if (btn) btn.disabled = false; }
 }
-$("#refresh").onclick = (e) => run(() => api("/api/refresh", {}), e.target);
+
+// ---------------------------------------------------------------- quick ask
+$("#tier").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-tier]"); if (!b) return;
+  tier = b.dataset.tier;
+  $("#tier").querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+  $("#route").textContent = "";
+});
+async function route() {
+  const prompt = $("#prompt").value.trim();
+  const r = await api("/api/route", { prompt, tier, agent: $("#askAgent").value || null });
+  if (!r.ok) throw new Error("No agent has room: " + (r.reasons || []).join("; "));
+  if (!r.installed) throw new Error(`${r.name} CLI is not installed on this machine`);
+  $("#route").innerHTML = `→ <b>${esc(r.name)}</b> ${esc(r.model || "")}${r.cost != null ? " · ~" + pct(r.cost) + " of its window" : ""}`;
+  $("#route").title = r.reason || "";
+  return r;
+}
+async function ask() {
+  const prompt = $("#prompt").value.trim(); if (!prompt) { $("#prompt").focus(); return; }
+  const btn = $("#ask"); btn.disabled = true;
+  try {
+    const r = await route();
+    btn.textContent = "Running…";
+    $("#result").style.display = "block"; $("#resultHead").textContent = `${r.name} is working (read-only)…`; $("#resultText").textContent = "";
+    const out = await api("/api/ask", { prompt, agent: r.agent, model: r.model });
+    $("#resultHead").textContent = `${r.name} · ${out.ok ? "done" : "failed"} in ${out.seconds}s`;
+    $("#resultText").textContent = out.output || "(no output)";
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; btn.textContent = "Ask"; }
+}
+async function openAgent(agent, extra = {}) {
+  try { const r = await api("/api/open", { agent, ...extra }); toast(r.ok ? r.output : "Run this: " + r.output); }
+  catch (e) { toast(e.message); }
+}
+$("#ask").onclick = ask;
+$("#openAsk").onclick = async () => {
+  const prompt = $("#prompt").value.trim();
+  try { const r = await route(); await openAgent(r.agent, { prompt, model: r.model }); } catch (e) { toast(e.message); }
+};
+$("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(); });
+document.addEventListener("keydown", (e) => {
+  if (e.key === "/" && !/INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName)) { e.preventDefault(); $("#prompt").focus(); }
+});
+$("#copy").onclick = () => navigator.clipboard.writeText($("#resultText").textContent).then(() => toast("Copied"));
+
+// ---------------------------------------------------------------- plan actions
+$("#refresh").onclick = (e) => { $("#status").textContent = "Reading every agent's quota…"; run(() => api("/api/refresh", {}), e.target); };
+$("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (!b) return; tab = b.dataset.tab; renderTasks(); });
 document.body.addEventListener("click", (e) => {
+  const o = e.target.closest("button[data-open]");
+  if (o) return openAgent(o.dataset.open, o.dataset.task ? { task_id: o.dataset.task } : {});
   const b = e.target.closest("button[data-id]"); if (!b) return;
   run(() => api("/api/tasks/" + encodeURIComponent(b.dataset.id), { status: b.dataset.s }), b);
 });
+$("#more").onclick = () => { const f = $("#add"); f.classList.toggle("open"); $("#more").setAttribute("aria-expanded", f.classList.contains("open")); };
 $("#add").onsubmit = (e) => {
   e.preventDefault(); const f = new FormData(e.target);
   const body = Object.fromEntries([...f.entries()].filter(([k]) => k !== "agents"));
   body.agents = f.getAll("agents");
-  run(async () => { const p = await api("/api/tasks", body); e.target.reset(); return p; }, e.submitter);
+  run(async () => { const p = await api("/api/tasks", body); e.target.title.value = ""; toast("Task added"); return p; }, e.submitter);
 };
+
 run(() => api("/api/plan"));
-setInterval(() => run(() => api("/api/plan")), 60000);
+setInterval(() => { if (document.visibilityState === "visible") run(() => api("/api/plan")); }, 60000);
 </script>
 </body>
 </html>

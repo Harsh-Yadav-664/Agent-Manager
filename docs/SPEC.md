@@ -53,7 +53,7 @@ project status so any agent can pick up without chat history.
 
 - Team / org mode: shared budgets, per-developer caps, SSO, admin UI, hosted dashboard.
 - Request-level routing proxy for APIs (LiteLLM / OpenRouter integration).
-- Auto-launching agent sessions.
+- Fully automatic agent sessions (v0.2 can open a session or run a read-only one-off ask; see IDEAS.md).
 - LLM-assisted task sizing.
 - Native tray/menu-bar app, desktop notifications.
 - More providers: Cursor, Copilot, Gemini CLI, OpenRouter.

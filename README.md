@@ -52,8 +52,10 @@ agm link ~/code/kaggle-comp -P kaggle      # agents in that repo now follow the 
 agm schedule install --at 09:00            # refresh every morning
 ```
 
-The **dashboard** (`agm dashboard`) shows budgets, today's plan, start/done/block buttons, an
-add-task form and a one-click refresh. It runs locally on `127.0.0.1` only.
+The **dashboard** (`agm dashboard`) shows what's left on every agent, today's plan with
+open/start/done buttons, a one-line add-task box, and an **Ask** box: type a one-off prompt and
+it goes to the agent with the most room (read-only, headless), or opens that agent in a new
+terminal. It runs locally on `127.0.0.1` only. From the terminal: `agm ask "..." --run`.
 
 ## How agents use it
 
@@ -88,17 +90,18 @@ reading, and finally to priority-only ordering. Full details are in
 
 | Agent | Live source | Fallbacks |
 |---|---|---|
-| Claude (Code + chat, one pool) | Claude Code status line hook (official) | opt-in OAuth usage endpoint, transcript estimate, manual |
+| Claude (Code + chat, one pool) | Claude Code status line hook; with no session open, `claude -p /usage` | opt-in OAuth usage endpoint, transcript estimate, manual |
 | Codex | `codex app-server` → `account/rateLimits/read` | latest session log snapshot, manual |
-| Antigravity | local language server `GetUserStatus` (127.0.0.1; token from the app's local discovery file on 2.34+) | official `agy /usage`, manual |
+| Antigravity | local language server (app open) or official `agy -p /usage` (app closed) | manual |
 | Anthropic API | Admin API cost report (`ANTHROPIC_ADMIN_KEY`) | manual spend |
 | OpenAI API | Admin API costs (`OPENAI_ADMIN_KEY`) | manual spend |
 
 **Terms of service.** Anthropic restricts using Claude subscription OAuth tokens in third-party
 tools, so the OAuth probe is **off by default**. The default Claude source is Claude Code's own
 status line feed. For Antigravity, Agent Manager reads only the local language server and never
-signs in to Google with Antigravity's credentials. Nothing here sends prompts or uses your
-subscription for inference.
+signs in to Google with Antigravity's credentials. Reading usage never sends prompts: the
+vendor CLIs' `/usage` commands run locally with 0 tokens. Only **Ask** / `agm ask --run` and
+**Open**, which you trigger, run a prompt, through the vendor's own CLI.
 
 Manual readings work for anything:
 
@@ -137,6 +140,8 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 |---|---|
 | `agm plan` | Read usage, plan, write `PLAN.md` + `plan.json` |
 | `agm dashboard` | Local web UI |
+| `agm ask "..." [--tier low] [--run \| --open]` | Route a one-off prompt to the best agent; run it read-only or open a session |
+| `agm open <agent> [--task ID]` | Open an agent in a new terminal (in the task's repo) |
 | `agm next [-a codex]` | Next task for an agent |
 | `agm start / done / block <id>` | Update a task (learns its real cost) |
 | `agm usage [set/clear]` | Show or enter usage |
@@ -160,7 +165,8 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 
 Team mode (shared budgets, per-developer caps, hosted dashboard), an API routing proxy
 (LiteLLM / OpenRouter), more agents (Cursor, Copilot, Gemini CLI), desktop notifications and a
-tray app. See [docs/SPEC.md](docs/SPEC.md).
+tray app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
+and ideas not built yet (multiple accounts per tool, smarter quick-ask routing, ...).
 
 ## Development
 
