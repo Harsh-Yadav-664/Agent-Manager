@@ -3,19 +3,25 @@
 A percentage of a shared subscription can't be split between two things running at once, so the
 change only counts when nothing else we know of ran on that agent. Every other case is recorded with
 the reason and falls back to the planned cost. It never becomes a lesson about task costs.
+
+Claude Code also logs the tokens of every session with its folder. When the reading can't be used,
+those give the cost of a task whose project is linked to a repo, even if Claude was busy elsewhere.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from agent_manager import collector, paths, store
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
 from agent_manager.models import Quality, Task, now
+from agent_manager.providers import claude
 from agent_manager.providers._util import parse_time
 
+CLAUDE = "claude"
 STARTS_FILE = "task_starts.json"
 SAMPLE_AGE = timedelta(minutes=5)  # how old a reading may be to mark a start or an end
 SAME_RESET = timedelta(hours=1)  # vendors round reset times differently from one read to the next
@@ -105,10 +111,61 @@ def _same_window(start: dict[str, Any], end: dict[str, Any]) -> bool:
     return a == b if a is None or b is None else abs(a - b) < SAME_RESET
 
 
+def _repo(project: str, cfg: Config) -> Path | None:
+    repo = cfg.project(project).repo
+    return Path(repo).expanduser().resolve() if repo else None
+
+
+def _shares_repo(task: Task, repo: Path, since: datetime, cfg: Config) -> bool:
+    """Whether another task ran on Claude in the same folder, so their tokens can't be told apart."""
+    starts = _read_starts()
+    projects = {e.project for e in store.read_ledger(since) if _other(e, task)}
+    projects |= {
+        t.project
+        for t in tasks_mod.load()
+        if t.id != task.id and t.status == "doing" and starts.get(t.id, {}).get("provider") == CLAUDE
+    }
+    folders = [r for p in projects if (r := _repo(p, cfg)) is not None]
+    return any(r == repo or r in repo.parents or repo in r.parents for r in folders)
+
+
+def _other(e: store.LedgerEntry, task: Task) -> bool:
+    return e.provider == CLAUDE and e.task_id != task.id
+
+
+def _from_logs(task: Task, start: dict[str, Any], cfg: Config) -> float | None:
+    repo, began = _repo(task.project, cfg), parse_time(start.get("at"))
+    if repo is None or began is None or _shares_repo(task, repo, began, cfg):
+        return None
+    return claude.share_since(began, str(repo), cfg.providers[CLAUDE], now())
+
+
 def measure(
     task: Task, provider: str, start: dict[str, Any] | None, cfg: Config
 ) -> tuple[float | None, str]:
-    """(measured cost, "clean"), or why this attempt can't teach task costs (cost usually None)."""
+    """(measured cost, how), or why this attempt can't teach task costs (cost usually None)."""
+    cost, sample = _from_readings(task, provider, start, cfg)
+    if cost is None and provider == CLAUDE and start and start.get("provider") == CLAUDE:
+        try:
+            logged = None if start.get("problem") else _from_logs(task, start, cfg)
+        except OSError:
+            logged = None
+        if logged is not None:
+            return logged, _continues(task) or store.FROM_LOGS
+    return cost, sample
+
+
+def _continues(task: Task) -> str | None:
+    """Set when this attempt finishes blocked work: real spend, but only part of the task's cost."""
+    previous = [e for e in store.attempts() if e.task_id == task.id and e.attempt < task.attempt]
+    if previous and max(previous, key=lambda e: e.attempt).status == "blocked":
+        return "continues blocked work"
+    return None
+
+
+def _from_readings(
+    task: Task, provider: str, start: dict[str, Any] | None, cfg: Config
+) -> tuple[float | None, str]:
     if start is None:
         return None, "no start recorded"
     if start.get("problem"):
@@ -130,7 +187,4 @@ def measure(
         return None, "usage went down"
     if delta == 0:
         return None, "too small to show in the usage reading"
-    previous = [e for e in store.attempts() if e.task_id == task.id and e.attempt < task.attempt]
-    if previous and max(previous, key=lambda e: e.attempt).status == "blocked":
-        return delta, "continues blocked work"  # real spend, but only part of the task's cost
-    return delta, store.CLEAN
+    return delta, _continues(task) or store.CLEAN

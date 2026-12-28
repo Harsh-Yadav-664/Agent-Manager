@@ -298,14 +298,27 @@ def from_oauth(at: datetime) -> ProviderUsage | None:
 # ------------------------------------------------------------------ transcript estimate
 
 CAPACITY_FILE = "claude_capacity.json"
+CAPACITY_MAX_AGE = timedelta(days=14)  # a plan change or new limits make an older one misleading
 
 
 def _capacity_path() -> Path:
     return paths.state_dir() / CAPACITY_FILE
 
 
-def tokens_since(start: datetime, projects_dir: Path | None = None) -> float:
-    """Weighted token total from Claude Code transcripts since `start` (deduplicated)."""
+def _inside(cwd: object, folder: str) -> bool:
+    if not isinstance(cwd, str):
+        return False
+    parent, child = (os.path.normcase(os.path.normpath(p)) for p in (folder, cwd))
+    return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def tokens_since(
+    start: datetime, projects_dir: Path | None = None, folder: str | None = None
+) -> float:
+    """Weighted token total from Claude Code transcripts since `start` (deduplicated).
+
+    `folder`: only count sessions working in that folder or below it.
+    """
     projects_dir = projects_dir or (claude_dir() / "projects")
     if not projects_dir.exists():
         return 0.0
@@ -324,6 +337,8 @@ def tokens_since(start: datetime, projects_dir: Path | None = None) -> float:
                 continue
             ts = parse_time(row.get("timestamp"))
             if ts is None or ts < start:
+                continue
+            if folder is not None and not _inside(row.get("cwd"), folder):
                 continue
             key = f"{dig(row, 'message', 'id')}:{row.get('requestId')}"
             if key in seen:
@@ -358,6 +373,18 @@ def calibrate_capacity(weekly: Window, at: datetime) -> None:
             "updated_at": at.isoformat(),
         },
     )
+
+
+def share_since(start: datetime, folder: str, cfg: ProviderConfig, at: datetime) -> float | None:
+    """Share of the weekly quota used by sessions in `folder` since `start`, or None if unknown."""
+    cal = store.read_json(_capacity_path(), {}) or {}
+    learned = parse_time(cal.get("updated_at"))
+    recent = learned is not None and at - learned <= CAPACITY_MAX_AGE
+    capacity = cfg.capacity_tokens_weekly or (cal.get("capacity_tokens") if recent else None)
+    if not capacity:
+        return None
+    tokens = tokens_since(start, folder=folder)
+    return tokens / float(capacity) if tokens > 0 else None
 
 
 def from_transcripts(cfg: ProviderConfig, at: datetime) -> ProviderUsage | None:

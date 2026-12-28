@@ -49,7 +49,7 @@ class Assignment(BaseModel):
     model: str | None = None
     launch: str | None = None
     cost: float | None = None  # fraction of the provider window; None when usage unknown
-    cost_samples: int = 0  # clean measurements so far; below store.MIN_SAMPLES cost is a default
+    cost_samples: int = 0  # measurements so far; below store.MIN_SAMPLES cost is a default
     when: Literal["today", "this-window"]
     urgent: bool = False
     uses_reserve: bool = False

@@ -139,7 +139,9 @@ def load_usage() -> list[ProviderUsage]:
 
 
 CLEAN = "clean"
-MIN_SAMPLES = 5  # clean measurements before they replace the default task costs
+FROM_LOGS = "from local logs"  # the agent's own token counts for the task's folder
+TEACHES = (CLEAN, FROM_LOGS)
+MIN_SAMPLES = 5  # measurements before they replace the default task costs
 
 
 class LedgerEntry(BaseModel):
@@ -153,7 +155,7 @@ class LedgerEntry(BaseModel):
     status: str  # done | blocked | progress
     planned_cost: float | None = None  # fraction of the provider budget window
     actual_cost: float | None = None  # measured fraction (usage delta), if known
-    sample: str | None = None  # CLEAN, or why actual_cost couldn't be measured
+    sample: str | None = None  # CLEAN, FROM_LOGS, or why actual_cost couldn't be measured
     note: str | None = None
 
 
@@ -217,17 +219,17 @@ def project_spend(project: str, provider: str, since: datetime | None) -> float:
 
 
 def calibration(provider: str, size: str | None = None) -> tuple[float, int]:
-    """(median actual/planned ratio, clean samples behind it) from finished tasks.
+    """(median actual/planned ratio, samples behind it) from finished tasks.
 
     Prefers tasks of the same size, then all sizes. With too few of either the ratio is 1.0, and
-    the count says how many clean samples there are so far.
+    the count says how many samples there are so far.
     """
     done = [
         e
         for e in attempts(now() - timedelta(days=60))
         if e.provider == provider
         and e.status == "done"  # blocked work says nothing about the cost of finishing
-        and e.sample == CLEAN
+        and e.sample in TEACHES
         and e.actual_cost is not None
         and e.planned_cost
     ]
