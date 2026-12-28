@@ -15,9 +15,10 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Now
 
-- Branch: `claude/project-thread-enxw05` (from `aa70656`). R01–R03 done, awaiting the owner's review.
-- **Next: R04.** Failing scenario: a project with `cap_pct: 0` still gets a task when the provider's
-  usage is unknown, and a P0 XL task (30%) is scheduled on a provider with `share_pct: 20`.
+- Branch: `claude/project-thread-enxw05` (from `aa70656`). Release A (R01–R07) and R10 are done,
+  awaiting the owner's review.
+- **Next: R09.** Failing scenario: with 83.7% used and a 10% reserve, a planned 6% task fits. A 0.7%
+  Ask is approved without a word and pushes that task out of the plan.
 
 ## Release A: recommendations can be trusted
 
@@ -27,16 +28,19 @@ public, so product, pricing and competitor notes stay in the owner's private roa
       `tests/test_current_plan.py`
 - [x] **R03** Freshness is judged per provider and window; an unread reset is not an exact 0%.
       `tests/test_freshness.py`
-- [ ] **R04** Hard limits hold for every task: zero caps with unknown usage, `share_pct` for P0,
-      validated percentages in config. (`planner.make_plan`, `planner._make_pool`, `config.py`)
-- [ ] **R05** "Next" means runnable now. Exhausted 5-hour window returns a reason and retry time;
-      later work is pulled forward only on request. (`Plan.next_for`)
-- [ ] **R06** Overdue and blocked deadlines raise an alert even when the budget fits.
-- [ ] **R07** Show schedule health (disabled, missed, last success). Never re-enable it silently.
+- [x] **R04** Hard limits hold for every task, whatever its priority; impossible settings are
+      rejected. `tests/test_limits.py`
+- [x] **R05** "Next" means runnable now, with a reason and retry time when nothing is.
+      `tests/test_next_and_deadlines.py`
+- [x] **R06** Overdue, blocked, paused and unreachable deadlines raise one alert each.
+      `tests/test_next_and_deadlines.py`
+- [x] **R07** Schedule health in `agm schedule status`, `agm doctor` and the dashboard. Never
+      switched on silently. `tests/test_cli_and_servers.py`
 
 ## Release B: allocation and accounting
 
-- [ ] **R10** Reporting "done" twice charges once; reopening starts a new attempt.
+- [x] **R10** Reporting "done" twice charges once; reopening starts a new attempt.
+      `tests/test_accounting.py`
 - [ ] **R11** Opening a task records a start; only clean samples feed cost learning.
 - [ ] **R09** Ask shows which planned task it would displace before it runs.
 - [ ] **R12** Check that an agent is installed before choosing it.
@@ -56,15 +60,28 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - **A failing provider is retried every 10 minutes**, not on every call; its last reading is kept
   for 7 days for display.
 
-## Known limits of R01–R03
+- **The reserve is part of the share.** With share S, excluded E, reserve R and used U: the hard
+  limit is S − E, normal work may use S − E − R − U, urgent work S − E − U. A project cap applies per
+  provider and is checked from our own ledger, so it also holds when usage is unknown.
+- **Later work is never offered unasked.** `agm next --later` or MCP `include_later` pulls it forward;
+  it was already checked against the same caps and budgets.
+- **One attempt, one charge.** The ledger key is task, attempt and provider; the last report wins.
+  Blocked work counts as spend only when measured, and never teaches task costs.
+
+## Known limits
 
 - `PLAN.md` is a file and can't update itself. It prints a "valid until" time; task commands
   rewrite it, but a hand edit of `tasks.yaml` reaches it only when something next asks for the plan.
 - The first request after a reading expires waits for the vendor CLI (about 6 to 12 s).
+- When a provider has several 5-hour windows, the fullest one decides for all its models (R12).
+- A very late retry of "done" from an old session would finish a reopened task; telling attempts apart
+  needs a token per attempt (R13).
+- Opening a task from the dashboard still records no start, so its cost is not measured (R11).
 - After an unread reset the next reset time is projected from the window length. It is approximate.
 
 ## Log
 
+- 2026-12-28: R04–R07 and R10.
 - 2026-12-28: R01–R03. A test that called `monkeypatch.undo()` briefly ran against the real home
   folder and overwrote its config; the file was restored and verified by hash. The whole test process
   now starts in a sandbox home, with a test for it.
