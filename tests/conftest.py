@@ -1,11 +1,16 @@
 from __future__ import annotations
 
+import json
 import os
 import tempfile
+import threading
+import urllib.request
 from datetime import datetime, timedelta, timezone
+from http.server import ThreadingHTTPServer
 
 import pytest
 
+from agent_manager import paths
 from agent_manager.config import Config, ProjectConfig, default_config
 from agent_manager.models import ProviderUsage, Quality, Window
 
@@ -69,3 +74,27 @@ def make_config(providers=("claude", "codex"), **projects: ProjectConfig) -> Con
         p.enabled = name in providers
     cfg.projects.update(projects)
     return cfg
+
+
+@pytest.fixture
+def dashboard_url():
+    from agent_manager.dashboard import Handler
+
+    paths.ensure_home()
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    yield f"http://127.0.0.1:{httpd.server_address[1]}"
+    httpd.shutdown()
+
+
+def request(url, body=None, header=True):
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
+    req.add_header("Content-Type", "application/json")
+    if header:
+        req.add_header("X-AGM", "1")
+    with urllib.request.urlopen(req, timeout=60) as r:
+        return r.status, json.loads(r.read() or b"null") if "json" in r.headers[
+            "Content-Type"
+        ] else r.read()

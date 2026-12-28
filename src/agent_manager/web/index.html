@@ -250,7 +250,7 @@ async function api(path, body) {
   const opt = body === undefined ? {} : { method: "POST", headers: { "Content-Type": "application/json", "X-AGM": "1" }, body: JSON.stringify(body) };
   const r = await fetch(path, opt);
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || r.statusText);
+  if (!r.ok) throw Object.assign(new Error(data.error || r.statusText), { route: data.route });
   return data;
 }
 
@@ -355,16 +355,34 @@ async function route() {
   $("#route").title = r.reason || "";
   return r;
 }
+function approve(r) {  // planned work is only pushed aside when the user says so
+  if (!r.needs_confirmation) return true;
+  const lost = r.affected.filter((x) => x.worse).map((x) => `• '${x.title}' ${x.effect}`);
+  const alt = (r.alternatives || []).map((o) => `• ${o.name}: ${o.displaces ? `displaces ${o.displaces} task(s)` : o.needs_confirmation ? "has to wait for quota" : "displaces nothing"}`);
+  return confirm([r.warnings.map((w) => w + ".").join("\n"), lost.length ? "Planned work it pushes aside:\n" + lost.join("\n") : "", alt.length ? "Other agents (pick one in the list):\n" + alt.join("\n") : "", "Go ahead anyway?"].filter(Boolean).join("\n\n"));
+}
+// Sends the approved route. If things changed meanwhile, nothing runs and the user decides again.
+async function sendAsk(path, prompt, r, onStart = () => {}) {
+  for (;;) {
+    if (!approve(r)) return null;
+    onStart(r);
+    try { return await api(path, { prompt, agent: r.agent, tier: r.tier, token: r.token }); }
+    catch (e) { if (!e.route || !e.route.ok) throw e; r = e.route; r.needs_confirmation = true; if (!r.warnings.length) r.warnings = ["The plan changed since you asked"]; }
+  }
+}
 async function ask() {
   const prompt = $("#prompt").value.trim(); if (!prompt) { $("#prompt").focus(); return; }
   const btn = $("#ask"); btn.disabled = true;
   try {
     const r = await route();
-    btn.textContent = "Running…";
-    $("#result").style.display = "block"; $("#resultHead").textContent = `${r.name} is working (read-only)…`; $("#resultText").textContent = "";
-    const out = await api("/api/ask", { prompt, agent: r.agent, model: r.model });
+    const out = await sendAsk("/api/ask", prompt, r, () => {
+      btn.textContent = "Running…";
+      $("#result").style.display = "block"; $("#resultHead").textContent = `${r.name} is working (read-only)…`; $("#resultText").textContent = "";
+    });
+    if (!out) { $("#result").style.display = "none"; return; }
     $("#resultHead").textContent = `${r.name} · ${out.ok ? "done" : "failed"} in ${out.seconds}s`;
     $("#resultText").textContent = out.output || "(no output)";
+    api("/api/refresh", { agent: r.agent }).then(render).catch(() => {});  // it just used quota
   } catch (e) { toast(e.message); } finally { btn.disabled = false; btn.textContent = "Ask"; }
 }
 async function openAgent(agent, extra = {}) {
@@ -374,7 +392,9 @@ async function openAgent(agent, extra = {}) {
 $("#ask").onclick = ask;
 $("#openAsk").onclick = async () => {
   const prompt = $("#prompt").value.trim();
-  try { const r = await route(); await openAgent(r.agent, { prompt, model: r.model }); } catch (e) { toast(e.message); }
+  try { const r = await route();
+    if (!prompt) return await openAgent(r.agent, { model: r.model });
+    const out = await sendAsk("/api/open", prompt, r); if (out) toast(out.ok ? out.output : "Run this: " + out.output); } catch (e) { toast(e.message); }
 };
 $("#prompt").addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) ask(); });
 document.addEventListener("keydown", (e) => {

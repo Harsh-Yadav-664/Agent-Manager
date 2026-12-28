@@ -2,16 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
 import pytest
 from typer.testing import CliRunner
 
 from agent_manager import paths, store, tasks
 from agent_manager.cli import app, parse_when
+from tests.conftest import request
 
 runner = CliRunner()
 
@@ -72,39 +71,15 @@ def test_hook_install_chains_existing_statusline(isolated_home):
     assert json.loads(settings.read_text())["statusLine"]["command"] == "echo mine"
 
 
-@pytest.fixture
-def dashboard_url():
-    from agent_manager.dashboard import Handler
-
-    paths.ensure_home()
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-
-
-def _req(url, body=None, header=True):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
-    req.add_header("Content-Type", "application/json")
-    if header:
-        req.add_header("X-AGM", "1")
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.status, json.loads(r.read() or b"null") if "json" in r.headers[
-            "Content-Type"
-        ] else r.read()
-
-
 def test_dashboard_endpoints(dashboard_url):
-    status, html = _req(dashboard_url + "/")
+    status, html = request(dashboard_url + "/")
     assert status == 200 and b"Agent Manager" in html
-    status, plan = _req(dashboard_url + "/api/tasks", {"title": "From UI", "priority": "P1"})
+    status, plan = request(dashboard_url + "/api/tasks", {"title": "From UI", "priority": "P1"})
     assert status == 200 and any(
         a["title"] == "From UI" for a in plan["today"] + plan["this_window"]
     )
     with pytest.raises(urllib.error.HTTPError) as err:
-        _req(dashboard_url + "/api/refresh", {}, header=False)
+        request(dashboard_url + "/api/refresh", {}, header=False)
     assert err.value.code == 403
 
 
@@ -206,10 +181,10 @@ def test_only_an_explicit_request_enables_the_schedule(monkeypatch, dashboard_ur
     monkeypatch.setattr(integrations.platform, "system", lambda: "Windows")
     monkeypatch.setattr(integrations, "_run_scheduler", scheduler)
     assert "agm schedule enable" in _invoke("schedule", "status").output
-    assert _req(dashboard_url + "/api/health")[1]["schedule"]["state"] == "disabled"
+    assert request(dashboard_url + "/api/health")[1]["schedule"]["state"] == "disabled"
     _invoke("plan", "--quiet")
     assert "schtasks" not in calls
-    assert _req(dashboard_url + "/api/schedule/enable", {})[1]["state"] == "ok"
+    assert request(dashboard_url + "/api/schedule/enable", {})[1]["state"] == "ok"
     assert calls.count("schtasks") == 1
 
 
@@ -324,13 +299,13 @@ def test_dashboard_agent_endpoints(dashboard_url, monkeypatch):
         "run_headless",
         lambda agent, model, prompt: launcher.RunResult(agent, True, "done: " + prompt, 0.1, "x"),
     )
-    status, route = _req(dashboard_url + "/api/route", {"prompt": "hi", "tier": "low"})
+    status, route = request(dashboard_url + "/api/route", {"prompt": "hi", "tier": "low"})
     assert status == 200 and route["agent"] == "claude"
-    status, out = _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"})
+    status, out = request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"})
     assert out["output"] == "done: hi"
     with pytest.raises(urllib.error.HTTPError) as err:
-        _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"}, header=False)
+        request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"}, header=False)
     assert err.value.code == 403
     with pytest.raises(urllib.error.HTTPError) as err:
-        _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "bash"})
+        request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "bash"})
     assert err.value.code == 400

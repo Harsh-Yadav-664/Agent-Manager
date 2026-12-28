@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import json
 from datetime import datetime, time, timedelta
 from pathlib import Path
+from uuid import uuid4
 
 import yaml
 
@@ -290,31 +292,63 @@ def finish_task(
 # ------------------------------------------------------------------ quick asks
 
 
-def route_ask(
-    prompt: str, tier: str = "low", size: str = "S", agent: str | None = None
-) -> dict[str, object]:
-    """Pick the agent for a one-off prompt with the same planner rules as tasks.
+ASK_PROJECT = "quick-ask"
 
-    The ask is planned as an urgent, unsaved task next to the open tasks, so it only takes
-    quota the plan can spare. Nothing is written.
-    """
+
+def _fmt_share(fraction: float) -> str:
+    pct = max(0.0, fraction) * 100
+    return f"{pct:.0f}%" if pct >= 10 else f"{pct:.1f}%"
+
+
+def _ask_impact(before: Plan, after: Plan) -> list[dict[str, object]]:
+    """Planned tasks an ask would change. `worse` means the task loses its place, not just its agent."""
+    was = {a.task_id: a for a in before.today + before.this_window}
+    now_ = {a.task_id: a for a in after.today + after.this_window}
+    out: list[dict[str, object]] = []
+    for task_id, old in was.items():
+        new = now_.get(task_id)
+        if new is None:
+            worse, effect = True, "no longer fits before the reset"
+        elif old.when == "today" and new.when != "today":
+            worse, effect = True, "moves from today to later"
+        elif new.uses_reserve and not old.uses_reserve:
+            worse, effect = True, f"has to use the {new.provider_name} reserve"
+        elif old.ready and not new.ready:
+            worse, effect = True, f"has to wait for {new.provider_name}'s 5-hour window"
+        elif new.provider != old.provider:
+            worse, effect = False, f"moves from {old.provider_name} to {new.provider_name}"
+        else:
+            continue
+        out.append({"task_id": task_id, "title": old.title, "effect": effect, "worse": worse})
+    return out
+
+
+def _ask_option(
+    cfg: Config,
+    usages: list[ProviderUsage],
+    tasks: list[Task],
+    probe: Task,
+    before: Plan,
+    agents: list[str],
+) -> dict[str, object]:
+    """Where the planner puts the ask among `agents`, and what that does to the planned tasks."""
     from agent_manager import launcher
 
-    cfg = config_mod.load()
-    usages = collector.cached_or_collect(cfg)
-    probe = Task(
-        title=prompt.strip()[:80] or "quick ask",
-        project="quick-ask",
-        priority=1,
-        size=size,
-        tier=tier,
-        agents=[agent] if agent else [a for a in launcher.AGENTS if a in cfg.enabled_providers()],
-    )
-    plan = make_plan(cfg, usages, tasks_mod.load() + [probe])
-    a = next((x for x in plan.today + plan.this_window if x.task_id == probe.id), None)
+    probe = probe.model_copy(update={"agents": agents})
+    after = make_plan(cfg, usages, [*tasks, probe], before.generated_at)
+    a = next((x for x in after.today + after.this_window if x.task_id == probe.id), None)
     if a is None:
-        d = next((x for x in plan.deferred if x.task_id == probe.id), None)
+        d = next((x for x in after.deferred if x.task_id == probe.id), None)
         return {"ok": False, "reasons": d.reasons if d else ["no agent available"]}
+    affected = _ask_impact(before, after)
+    summary = next(p for p in before.providers if p.provider == a.provider)
+    spare = None if summary.plannable is None else max(0.0, summary.plannable - summary.allocated)
+    warnings = []
+    if not a.ready:
+        warnings.append(f"{a.provider_name} has no quota left in its 5-hour window")
+    if any(x["worse"] for x in affected):
+        room = "" if spare is None else f", but only {_fmt_share(spare)} isn't already planned"
+        warnings.append(f"This takes about {_fmt_share(a.cost or 0.0)} of {a.provider_name}{room}")
     return {
         "ok": True,
         "agent": a.provider,
@@ -322,10 +356,120 @@ def route_ask(
         "model": a.model,
         "tier": a.tier,
         "cost": a.cost,
+        "spare": spare,
         "reason": a.reason,
         "confirmed": a.confirmed,
+        "ready": a.ready,
         "installed": launcher.find_binary(a.provider) is not None,
+        "affected": affected,
+        "warnings": warnings,
+        "needs_confirmation": bool(warnings),
     }
+
+
+def route_ask(
+    prompt: str, tier: str = "low", size: str = "S", agent: str | None = None
+) -> dict[str, object]:
+    """Pick the agent for a one-off prompt with the same planner rules as tasks.
+
+    The ask is planned as an unsaved task next to the open tasks, and compared with the plan
+    without it. An agent that costs no planned task its place wins; when there is none,
+    `needs_confirmation` is set and `affected` says which tasks would lose out. `token` identifies
+    this decision, see `check_ask`. Nothing is written.
+    """
+    from agent_manager import launcher
+
+    cfg = _load_config()
+    usages = collector.cached_or_collect(cfg)
+    try:
+        tasks = tasks_mod.load()
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError) as exc:
+        raise PlanUnavailable(f"can't read {paths.tasks_file()}: {exc}") from exc
+    probe = Task(
+        title=prompt.strip()[:80] or "quick ask",
+        project=ASK_PROJECT,
+        priority=1,
+        size=size,
+        tier=tier,
+    )
+    before = make_plan(cfg, usages, tasks)
+    known = [a for a in launcher.AGENTS if a in cfg.enabled_providers()]
+
+    # The planner's favourite first, then its next choice without that one, and so on.
+    options: list[dict[str, object]] = []
+    left = [agent] if agent else list(known)
+    refused: dict[str, object] = {"ok": False, "reasons": ["no agent is enabled"]}
+    while left:
+        option = _ask_option(cfg, usages, tasks, probe, before, left)
+        if not option["ok"]:
+            refused = option
+            break
+        options.append(option)
+        if not option["needs_confirmation"]:
+            break
+        left.remove(str(option["agent"]))
+    if not options:
+        return refused
+
+    def harm(option: dict[str, object]) -> tuple[bool, int]:
+        return not option["ready"], sum(x["worse"] for x in option["affected"])
+
+    best = min(options, key=harm)  # ties keep the planner's order
+    if best["needs_confirmation"]:
+        others = [
+            o if (o := _ask_option(cfg, usages, tasks, probe, before, [name]))["ok"] else None
+            for name in known
+            if name != best["agent"]
+        ]
+        best["alternatives"] = [
+            {
+                "agent": o["agent"],
+                "name": o["name"],
+                "cost": o["cost"],
+                "displaces": sum(x["worse"] for x in o["affected"]),
+                "needs_confirmation": o["needs_confirmation"],
+            }
+            for o in others
+            if o and o["installed"]
+        ]
+    decision = [prompt.strip(), best["agent"], best["model"], best["tier"], best["confirmed"]]
+    decision += [best["warnings"] and best["affected"]]
+    best["token"] = hashlib.sha256(json.dumps(decision, default=str).encode()).hexdigest()[:16]
+    return best
+
+
+def check_ask(prompt: str, tier: str, agent: str, token: str | None) -> tuple[bool, dict]:
+    """Route again right before running. False: the user has to decide on the returned route.
+
+    `token` is the decision the user approved. Without one, only an ask that costs no planned
+    task its place may run.
+    """
+    route = route_ask(prompt, tier=tier, agent=agent)
+    if not route["ok"]:
+        return False, route
+    approved = route["token"] == token if token else not route["needs_confirmation"]
+    return approved, route
+
+
+def record_ask(route: dict, ok: bool) -> None:
+    """Put an ask that ran in the ledger, so spend adds up. The prompt itself is not stored."""
+    store.append_ledger(
+        store.LedgerEntry(
+            task_id=f"ask-{uuid4().hex[:8]}",
+            project=ASK_PROJECT,
+            provider=str(route["agent"]),
+            tier=str(route["tier"]),
+            size="S",
+            status="done" if ok else "failed",
+            planned_cost=route["cost"] if ok else None,
+        )
+    )
+
+
+def reread(provider: str) -> Plan:
+    """Read one provider again, after using it, and publish the plan."""
+    collector.collect(_load_config(), only=[provider])
+    return replan()
 
 
 def project_folder(project: str) -> str | None:

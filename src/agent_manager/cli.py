@@ -268,6 +268,7 @@ def ask(
     agent: str | None = typer.Option(None, "--agent", "-a", help="Force an agent."),
     run: bool = typer.Option(False, "--run", help="Run it now, headless and read-only."),
     open_: bool = typer.Option(False, "--open", help="Open an interactive session with it."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask, even if planned work moves."),
 ) -> None:
     """Route a one-off prompt to the agent with the most room, and optionally run it."""
     from agent_manager import launcher
@@ -289,9 +290,25 @@ def ask(
     if not route.get("installed"):
         print(f"   {route['agent']} CLI is not installed on this machine")
         raise typer.Exit(1)
+    for line in route["warnings"]:
+        print(f"   ! {line}")
+    for x in route["affected"]:
+        print(f"   {'!' if x['worse'] else '-'} '{x['title']}' {x['effect']}")
+    for o in route.get("alternatives", []):
+        what = f"displaces {o['displaces']} task(s)" if o["displaces"] else "displaces nothing"
+        print(f"   or: --agent {o['agent']} ({what})")
+    if (run or open_) and route["needs_confirmation"] and not yes:
+        if not typer.confirm("Go ahead anyway?"):
+            raise typer.Exit(1)
+        same, _ = service.check_ask(prompt, tier, str(route["agent"]), str(route["token"]))
+        if not same:
+            print("The plan changed while you decided. Nothing was run; ask again.")
+            raise typer.Exit(1)
     if run:
         r = launcher.run_headless(str(route["agent"]), route.get("model"), prompt)
         print(f"\n{r.output}\n\n[{'ok' if r.ok else 'failed'} in {r.seconds}s: {r.command}]")
+        service.record_ask(route, r.ok)
+        service.reread(str(route["agent"]))
         raise typer.Exit(0 if r.ok else 1)
     if open_:
         r = launcher.open_session(str(route["agent"]), route.get("model"), prompt, None)

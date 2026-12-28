@@ -90,7 +90,9 @@ class Handler(BaseHTTPRequestHandler):
         try:
             with _lock:
                 if self.path == "/api/refresh":
-                    plan = service.refresh_plan()
+                    agent = self._body().get("agent")
+                    one = agent in launcher.AGENTS
+                    plan = service.reread(agent) if one else service.refresh_plan()
                     return self._json(plan.model_dump(mode="json"))
                 if self.path == "/api/tasks":
                     b = self._body()
@@ -140,22 +142,36 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/ask":
                 if not prompt or agent is None:
                     return self._json({"error": "prompt and agent are required"}, 400)
-                model = b.get("model") or None
-                return self._json(launcher.as_dict(launcher.run_headless(agent, model, prompt)))
+                approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
+                if not approved:
+                    return self._decide(route)
+                result = launcher.run_headless(agent, route["model"], prompt)
+                service.record_ask(route, result.ok)
+                return self._json(launcher.as_dict(result))
             # /api/open: interactive session, optionally for a task (opens in its repo)
             if agent is None:
                 return self._json({"error": "agent is required"}, 400)
-            folder = None
+            folder, model = None, b.get("model") or None
+            if prompt and not b.get("task_id"):
+                approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
+                if not approved:
+                    return self._decide(route)
+                model = route["model"]
             if b.get("task_id"):
                 task = tasks_mod.find(tasks_mod.load(), str(b["task_id"]))
                 if task is None:
                     return self._json({"error": "no such task"}, 404)
                 folder = service.project_folder(task.project)
                 prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
-            result = launcher.open_session(agent, b.get("model") or None, prompt or None, folder)
+            result = launcher.open_session(agent, model, prompt or None, folder)
             return self._json(launcher.as_dict(result))
         except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
             return self._json({"error": str(exc)}, 400)
+
+    def _decide(self, route: dict[str, Any]) -> None:
+        """Nothing ran: the ask costs planned work, or things changed since it was approved."""
+        error = "This needs your OK first" if route["ok"] else "; ".join(route["reasons"])
+        self._json({"error": error, "route": route}, HTTPStatus.CONFLICT)
 
 
 def serve(port: int = 7878, open_browser: bool = True) -> None:
