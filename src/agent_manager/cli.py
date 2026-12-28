@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import typer
+import yaml
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -571,7 +573,12 @@ def mcp_config() -> None:
 
 
 def main() -> None:
-    app()
+    try:
+        app()
+    except (service.PlanUnavailable, yaml.YAMLError, ValidationError) as exc:
+        # A typo in config.yaml or tasks.yaml: say what is wrong, not where Python noticed.
+        print(f"Agent Manager can't read its files: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
 
 
 if __name__ == "__main__":

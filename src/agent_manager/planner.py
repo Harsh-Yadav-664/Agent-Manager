@@ -20,6 +20,7 @@ from agent_manager.models import TIER_ORDER, Freshness, ProviderUsage, Quality, 
 
 UNKNOWN_DAILY_TASKS = 5  # per agent per day when usage is unknown
 UNKNOWN_SCORE = 0.02
+EPSILON = 1e-9  # so 0.1 + 0.2 still fits in 0.3
 DUE_SOON = timedelta(days=3)
 
 
@@ -126,7 +127,7 @@ class Pool:
     usage: ProviderUsage
     window: Window | None
     plannable: float | None  # None = unknown usage
-    emergency: float
+    emergency: float  # the reserve, which urgent work may use on top of `plannable`
     days_left: float
     daily: float | None
     hot: bool
@@ -161,6 +162,11 @@ def _model_window(usage: ProviderUsage, model: str | None) -> Window | None:
     return None
 
 
+def _hard_ceiling(cfg: ProviderConfig, config: Config) -> float:
+    """The most of a provider's window we may ever plan, for any priority. Includes the reserve."""
+    return max(0.0, (cfg.share_pct - config.week.excluded_pct) / 100)
+
+
 def _make_pool(
     name: str,
     cfg: ProviderConfig,
@@ -176,9 +182,9 @@ def _make_pool(
         return Pool(name, cfg, usage, None, None, 0.0, 7.0, None, hot)
     left = window.time_left(at)
     days_left = max(left.total_seconds() / 86400 if left is not None else 7.0, 1 / 24)
-    ceiling = cfg.share_pct / 100 - (week.reserve_pct + week.excluded_pct) / 100
-    plannable = max(0.0, ceiling - window.used)
-    emergency = max(0.0, (1 - week.excluded_pct / 100) - max(window.used, ceiling))
+    room = max(0.0, _hard_ceiling(cfg, config) - window.used)
+    plannable = max(0.0, room - week.reserve_pct / 100)
+    emergency = room - plannable
     daily = plannable / max(1, math.ceil(days_left)) if week.pacing else None
     return Pool(name, cfg, usage, window, plannable, emergency, days_left, daily, hot)
 
@@ -313,25 +319,30 @@ def make_plan(
         for prov in candidates:
             cfg = config.providers[prov]
             pool = pools.get(prov, task.tier)
-            if not pool.known:
-                score = UNKNOWN_SCORE * (1.5 if prov in preferred else 1.0)
-                if best is None or score > best[0]:
-                    best = (score, pool, 0.0, False)
+            if _hard_ceiling(cfg, config) <= 0:
+                reasons.append(f"{prov}: its share of planned work is 0%")
                 continue
             cost = task_cost(task, task.tier, prov, cfg, config)
             cap = config.project(task.project).cap_pct
             if cap is not None:
+                # Needs no usage reading: our own ledger and this plan are enough.
                 key = (task.project, prov)
-                spent = store.project_spend(task.project, prov, pool.window_start())
+                since = pool.window_start() or at - timedelta(days=7)
+                spent = store.project_spend(task.project, prov, since)
                 spent += planned_project_spend.get(key, 0.0)
-                if spent + cost > cap / 100:
+                if cap <= 0 or spent + cost > cap / 100 + EPSILON:
                     reasons.append(
                         f"{prov}: project cap {cap:.0f}% reached ({spent * 100:.0f}% used/planned)"
                     )
                     continue
+            if not pool.known:
+                score = UNKNOWN_SCORE * (1.5 if prov in preferred else 1.0)
+                if best is None or score > best[0]:
+                    best = (score, pool, cost, False)
+                continue
             uses_reserve = False
-            if pool.allocated + cost > pool.plannable:
-                if urgent and pool.allocated + cost <= pool.plannable + pool.emergency:
+            if pool.allocated + cost > pool.plannable + EPSILON:
+                if urgent and pool.allocated + cost <= pool.plannable + pool.emergency + EPSILON:
                     uses_reserve = True
                 else:
                     reasons.append(
@@ -377,10 +388,10 @@ def make_plan(
         _, pool, cost, uses_reserve = best
         cfg = config.providers[pool.provider]
         model = cfg.models.get(task.tier)
+        key = (task.project, pool.provider)
+        planned_project_spend[key] = planned_project_spend.get(key, 0.0) + cost
         if pool.known:
             pool.allocated += cost
-            key = (task.project, pool.provider)
-            planned_project_spend[key] = planned_project_spend.get(key, 0.0) + cost
 
         # Daily pacing: urgent / in-progress work is always today.
         if urgent or task.status == "doing":
