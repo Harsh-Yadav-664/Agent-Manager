@@ -15,10 +15,12 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Now
 
-- Branch: `claude/project-thread-enxw05` (from `aa70656`). Release A (R01–R07) and R10 are done,
-  awaiting the owner's review.
-- **Next: R09.** Failing scenario: with 83.7% used and a 10% reserve, a planned 6% task fits. A 0.7%
-  Ask is approved without a word and pushes that task out of the plan.
+- Release A (R01–R07) and Release B (R08–R13) are done on `claude/project-thread-enxw05` (PR 1).
+  `claude/project-thread-xqbsoi` builds on it with four fixes found while reviewing R13. Both await
+  the owner's review; merge PR 1 first.
+- **Next: measure task cost from local session logs.** Failing scenario: a task finished without a
+  recorded start is charged the default estimate (6% for a medium task) on every plan, large or
+  small, although the agent's local logs hold the token counts. Needs real, sanitised log samples.
 
 ## Release A: recommendations can be trusted
 
@@ -41,11 +43,14 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 - [x] **R10** Reporting "done" twice charges once; reopening starts a new attempt.
       `tests/test_accounting.py`
-- [ ] **R11** Opening a task records a start; only clean samples feed cost learning.
-- [ ] **R09** Ask shows which planned task it would displace before it runs.
-- [ ] **R12** Check that an agent is installed before choosing it.
-- [ ] **R13** Two processes can't lose each other's task edits; a `doing` task keeps its agent.
-- [ ] **R08** Move one flexible task before deferring a task only one agent can do.
+- [x] **R11** Opening a task records a start; only clean samples feed cost learning.
+      `tests/test_measure.py`
+- [x] **R09** Ask shows which planned task it would displace before it runs. `tests/test_ask.py`
+- [x] **R12** Ask only picks installed agents, and each model is planned against its own limits.
+      `tests/test_ask.py`, `tests/test_model_limits.py`
+- [x] **R13** Two processes can't lose each other's edits; a running task has one owner and keeps its
+      agent. `tests/test_ownership.py`
+- [x] **R08** Move one flexible task before deferring a task only one agent can do. `tests/test_moves.py`
 
 ## Design decisions
 
@@ -65,6 +70,11 @@ public, so product, pricing and competitor notes stay in the owner's private roa
   provider and is checked from our own ledger, so it also holds when usage is unknown.
 - **Later work is never offered unasked.** `agm next --later` or MCP `include_later` pulls it forward;
   it was already checked against the same caps and budgets.
+- **A claim lasts until someone ends it.** There is no expiry: silence doesn't prove a session has
+  stopped. A new session is told about `held` tasks and may take one over only if the user agrees.
+- **A cost sample is clean or it teaches nothing.** Learned costs need five clean samples; until then
+  the defaults apply and the plan says so.
+- **A flexible task moves only if nobody loses.** At most 60 trial plans; no placed task may end up worse.
 - **One attempt, one charge.** The ledger key is task, attempt and provider; the last report wins.
   Blocked work counts as spend only when measured, and never teaches task costs.
 
@@ -73,14 +83,18 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - `PLAN.md` is a file and can't update itself. It prints a "valid until" time; task commands
   rewrite it, but a hand edit of `tasks.yaml` reaches it only when something next asks for the plan.
 - The first request after a reading expires waits for the vendor CLI (about 6 to 12 s).
-- When a provider has several 5-hour windows, the fullest one decides for all its models (R12).
-- A very late retry of "done" from an old session would finish a reopened task; telling attempts apart
-  needs a token per attempt (R13).
-- Opening a task from the dashboard still records no start, so its cost is not measured (R11).
+- Tasks can be planned on an enabled agent whose CLI isn't installed here; only Ask checks (R12).
+- A running task is planned at its full cost even when part of it already shows in the reading, so
+  the plan is on the cautious side.
+- An agent used outside Agent Manager can't be seen, so it can still inflate a "clean" cost sample.
+- A hand edit of `tasks.yaml` saved at the same moment as an `agm` write can still be lost: editors
+  don't take our lock.
 - After an unread reset the next reset time is projected from the window length. It is approximate.
 
 ## Log
 
+- 2026-12-28: R08, R09, R11–R13. The laptop session went offline before updating this file; a cloud
+  session checked the pushed code and fixed four ownership and error-handling gaps.
 - 2026-12-28: R04–R07 and R10.
 - 2026-12-28: R01–R03. A test that called `monkeypatch.undo()` briefly ran against the real home
   folder and overwrote its config; the file was restored and verified by hash. The whole test process
