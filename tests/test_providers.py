@@ -503,6 +503,7 @@ def test_real_agy_usage_snake_case():
 
 
 def test_agy_cli_end_to_end_with_real_output(monkeypatch):
+    monkeypatch.setattr(antigravity, "now", lambda: NOW)
     monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
     raw = (FIXTURES / "agy_usage.json").read_text(encoding="utf-8")
     monkeypatch.setattr(antigravity, "find_agy", lambda: "agy")
@@ -516,6 +517,23 @@ def test_agy_cli_end_to_end_with_real_output(monkeypatch):
     assert usage.quality == Quality.EXACT
     assert usage.source == "agy-cli-usage"
     assert usage.budget_window().used == pytest.approx(0.196, abs=0.001)
+
+
+def test_agy_fixture_before_and_after_its_reset():
+    """The same payload read after its reset time says nothing about the new window."""
+    from agent_manager.models import ProviderUsage
+
+    raw = _fixture("agy_usage.json")
+
+    def weekly(at):
+        usage = ProviderUsage(provider="antigravity", windows=antigravity.parse_agy_usage(raw, at))
+        return usage.budget_window()
+
+    assert weekly(NOW).used == pytest.approx(0.196, abs=0.001)
+    assert weekly(NOW).resets_at > NOW
+    late = weekly(NOW + timedelta(days=7))
+    assert late.used == 0
+    assert late.resets_at is None
 
 
 def test_find_agy_in_gemini_bin(isolated_home, monkeypatch):
