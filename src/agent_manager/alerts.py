@@ -58,6 +58,9 @@ def _limit_hit(plan: Plan, s: ProviderSummary) -> str:
     text = f"{s.name} hit its limit."
     if resets is not None:
         text += f" It's back {resets.astimezone().strftime('%a %H:%M')}."
+    stuck = next((a for a in plan.today if a.in_progress and a.provider == s.provider), None)
+    if stuck is not None:
+        return text + f" '{stuck.title}' was in progress: `agm continue {stuck.task_id}` moves it."
     task = plan.next_for()
     if task is not None and task.provider != s.provider:
         text += f" {task.provider_name} can start '{task.title}' now."

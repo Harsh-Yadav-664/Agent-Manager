@@ -44,6 +44,12 @@ def test_a_limit_is_told_once_and_then_that_it_is_over():
     assert tell(plan(claude=0.1), state)[0] == []
 
 
+def test_a_limit_in_the_middle_of_a_task_says_how_to_go_on():
+    t = Task(id="t-1", title="release", status="doing", agent="claude")
+    (text,), _ = tell(plan(claude=1.0, tasks=[t]), {})
+    assert "'release' was in progress: `agm continue t-1` moves it." in text
+
+
 def test_a_used_up_week_counts_and_names_its_own_reset():
     (text,), _ = tell(plan(weekly=1.0), {})
     assert (NOW + timedelta(days=3)).astimezone().strftime("%a %H:%M") in text

@@ -304,10 +304,11 @@ function taskCard(a, kind) {
   const why = kind === "deferred" ? (a.reasons || []).map(esc).join(" · ") : esc(a.reason);
   const id = esc(a.task_id);
   const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}"${a.in_progress ? ' data-take-over="1" data-warn="This task is already being worked on. Opening it hands it to a new session, so stop the other one first."' : !a.ready ? ' data-warn="This agent has no quota left right now."' : a.confirmed ? "" : ' data-warn="This agent\'s quota could not be verified."'} title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
+  const elsewhere = a.in_progress ? `<button class="sm" data-continue="${id}" title="Hand it to another agent with a short brief">Continue elsewhere</button>` : "";
   return `<article class="panel task">
     <div><div class="title">${esc(a.title)}</div>
       <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${a.in_progress ? `<span class="chip">in progress${a.started_at ? " · started " + ago(a.started_at) : ""}</span>` : ""}${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
-    <div class="acts">${open}${a.in_progress ? `<button class="sm" data-id="${id}" data-s="todo" title="Nobody is working on it: put it back in the queue">Release</button>` : `<button class="sm" data-id="${id}" data-s="doing">Start</button>`}<button class="sm" data-id="${id}" data-s="done">Done</button>${kind !== "deferred" ? `<button class="sm ghost" data-id="${id}" data-s="blocked">Block</button>` : ""}</div>
+    <div class="acts">${open}${elsewhere}${a.in_progress ? `<button class="sm" data-id="${id}" data-s="todo" title="Nobody is working on it: put it back in the queue">Release</button>` : `<button class="sm" data-id="${id}" data-s="doing">Start</button>`}<button class="sm" data-id="${id}" data-s="done">Done</button>${kind !== "deferred" ? `<button class="sm ghost" data-id="${id}" data-s="blocked">Block</button>` : ""}</div>
     ${why ? `<div class="why">${why}</div>` : ""}
   </article>`;
 }
@@ -384,6 +385,17 @@ async function ask() {
     api("/api/refresh", { agent: r.agent }).then(render).catch(() => {});  // it just used quota
   } catch (e) { toast(e.message); } finally { btn.disabled = false; btn.textContent = "Ask"; }
 }
+async function continueElsewhere(id, btn) {
+  btn.disabled = true;
+  try {
+    const r = await api("/api/continue", { task_id: id });
+    if (!r.ok) return toast("Can't continue it elsewhere: " + r.reasons.join("; "));
+    const notes = [...r.warnings.map((w) => `! ${w}.`), ...r.affected.map((x) => `• "${x.title}" ${x.effect}`)].join("\n");
+    if (!confirm(`Open ${r.name} with this brief?\n\n${notes}\n\n${r.brief}`)) return;
+    await navigator.clipboard.writeText(r.brief).catch(() => {});  // in case the agent can't be handed it
+    await openAgent(r.agent, { task_id: id, model: r.model, prompt: r.brief, take_over: true });
+  } catch (e) { toast(e.message); } finally { btn.disabled = false; }
+}
 async function openAgent(agent, extra = {}) {
   if (extra.task_id) toast("Opening… reading its quota first");
   try { const r = await api("/api/open", { agent, ...extra }); if (extra.task_id) load(); toast(r.ok ? r.output : "Run this: " + r.output); }
@@ -406,6 +418,8 @@ $("#copy").onclick = () => navigator.clipboard.writeText($("#resultText").textCo
 $("#refresh").onclick = (e) => { $("#status").textContent = "Reading every agent's quota…"; run(() => api("/api/refresh", {}), e.target); };
 $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button[data-tab]"); if (!b) return; tab = b.dataset.tab; renderTasks(); });
 document.body.addEventListener("click", (e) => {
+  const c = e.target.closest("button[data-continue]");
+  if (c) return continueElsewhere(c.dataset.continue, c);
   const o = e.target.closest("button[data-open]");
   if (o && o.dataset.warn && !confirm(o.dataset.warn + " Open it anyway?")) return;
   if (o) return openAgent(o.dataset.open, o.dataset.task ? { task_id: o.dataset.task, take_over: !!o.dataset.takeOver } : {});

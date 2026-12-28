@@ -91,7 +91,7 @@ class Handler(BaseHTTPRequestHandler):
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 return self._json({"error": str(exc)}, 400)
         # Long-running agent calls stay outside the plan lock.
-        if self.path in ("/api/route", "/api/ask", "/api/open"):
+        if self.path in ("/api/route", "/api/ask", "/api/open", "/api/continue"):
             return self._agent_call()
         try:
             with _lock:
@@ -147,6 +147,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path == "/api/route":
                 return self._json(service.route_ask(prompt, tier=tier, agent=agent))
+            if self.path == "/api/continue":  # a preview; /api/open does the move
+                return self._json(service.route_continue(str(b.get("task_id")), agent))
             if self.path == "/api/ask":
                 if not prompt or agent is None:
                     return self._json({"error": "prompt and agent are required"}, 400)

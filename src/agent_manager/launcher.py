@@ -152,7 +152,10 @@ def open_session(agent: str, model: str | None, prompt: str | None, cwd: str | N
         creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0),
         close_fds=True,
     )
-    return RunResult(agent, True, f"opened {agent} in {folder}", 0, _display(argv))
+    said = f"opened {agent} in {folder}"
+    if prompt and _shell_shim(binary):
+        said += ". It can't take a first message this way, so paste it in"
+    return RunResult(agent, True, said, 0, _display(argv))
 
 
 def as_dict(r: RunResult) -> dict:

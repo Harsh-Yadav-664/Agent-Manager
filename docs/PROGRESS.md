@@ -21,7 +21,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - **Next: C4.** Failing scenario: a Codex task that ran next to other Codex work gets the default cost,
   although its session log holds token counts and percentages.
 - **Needs the owner's laptop:** compare a logged task cost with the change `agm usage` shows for the
-  same task; run `agm alerts on` and see a real notification.
+  same task; run `agm alerts on` and see a real notification; try `agm continue` between two real agents.
 
 ## Release A: recommendations can be trusted
 
@@ -60,6 +60,8 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - [x] **C2** Desktop alerts for limits, recovery and deadlines (`agm alerts`). `tests/test_alerts.py`
 - [x] **C3** The dashboard shows how long work has been in progress and can release it; after a day an
       alert points it out. `agm release`. `tests/test_ownership.py`
+- [x] **C5** Continue an interrupted task in another agent, after showing a brief (goal, notes, git
+      branch and changed file names) and what it displaces. `agm continue`. `tests/test_continue.py`
 - [ ] **C4** Cost from Codex session logs, which hold token counts and percentages side by side.
 
 ## Design decisions
@@ -88,6 +90,8 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - **Alerts are few.** One notification per check, each item once, nothing from an unconfirmed reading,
   nothing in quiet hours, and never switched on silently.
 - **A flexible task moves only if nobody loses.** At most 60 trial plans; no placed task may end up worse.
+- **A brief holds facts, not claims.** It never says what works, never includes file contents, and is
+  shown before anything opens. Moving a session's full history is left to the agents' own tools.
 - **One attempt, one charge.** The ledger key is task, attempt and provider; the last report wins.
   Blocked work counts as spend only when measured, and never teaches task costs.
 
@@ -110,7 +114,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
-- 2026-12-28: C1–C3, and agents that aren't on this computer get no tasks.
+- 2026-12-28: C1–C3, C5, and agents that aren't on this computer get no tasks.
 - 2026-12-28: R08, R09, R11–R13. The laptop session went offline before updating this file; a cloud
   session checked the pushed code and fixed four ownership and error-handling gaps.
 - 2026-12-28: R04–R07 and R10.

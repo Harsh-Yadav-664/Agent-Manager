@@ -206,6 +206,32 @@ def start(
     console.print(f"Started {t.id}: {t.title}")
 
 
+@app.command("continue")
+def continue_task(
+    task_id: str,
+    agent: str | None = typer.Option(None, "--with", "-w", help="Default: the best one now."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask."),
+) -> None:
+    """Carry on with a task in another agent, for example when the first hit its limit."""
+    try:
+        r = service.route_continue(task_id, agent)
+        if not r["ok"]:
+            print("Can't continue it elsewhere: " + "; ".join(r["reasons"]))
+            raise typer.Exit(1)
+        print(f"{r['name']} would get this brief:\n\n{r['brief']}\n")
+        for line in r["warnings"]:
+            print(f"! {line}.")
+        for x in r["affected"]:
+            print(f"  - '{x['title']}' {x['effect']}")
+        if not yes and not typer.confirm(f"Open {r['name']} with it?"):
+            raise typer.Exit(1)
+        out = service.open_task(task_id, r["agent"], r["model"], r["brief"], take_over=True)
+    except (KeyError, FileNotFoundError, service.PlanUnavailable) as exc:
+        print(exc)
+        raise typer.Exit(1) from exc
+    print(out.output)
+
+
 @app.command()
 def release(task_id: str) -> None:
     """Put a task in progress back in the queue, because nobody is working on it any more."""

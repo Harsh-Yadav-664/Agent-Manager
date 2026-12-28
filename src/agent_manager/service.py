@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 from dataclasses import asdict
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
 from agent_manager.models import LIVE_FOR, Freshness, ProviderUsage, Quality, Task, now
 from agent_manager.planner import DUE_SOON, LONG_RUNNING, Plan, changes, make_plan, task_cost
+from agent_manager.providers._util import NO_WINDOW
 
 REPO_PLAN_DIR = ".agent-manager"
 
@@ -297,6 +299,96 @@ def open_task(
         tasks_mod.restore(old)
     replan()
     return result
+
+
+def _git(repo: str, *args: str) -> str:
+    """Read-only git output, or "" when there is none."""
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", repo, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.rstrip() if out.returncode == 0 else ""
+
+
+BRIEF_FILES = 30
+
+
+def brief(task: Task) -> str:
+    """What another agent needs to carry on. Only facts we have; file names, never contents."""
+    lines = [f"Continue this unfinished task: {task.title}"]
+    if task.deadline_dt():
+        lines.append(f"Due: {task.deadline}")
+    if task.notes:
+        lines += ["", "Notes:", task.notes]
+    repo = project_folder(task.project)
+    status = _git(repo, "status", "--short", "--branch") if repo else ""
+    if status:
+        branch, *changed = status.splitlines()
+        lines += ["", f"Git branch: {branch.removeprefix('## ')}"]
+        if last := _git(repo, "log", "-1", "--format=%h %s"):
+            lines.append(f"Last commit: {last}")
+        lines.append("Uncommitted changes:" if changed else "No uncommitted changes.")
+        lines += changed[:BRIEF_FILES]
+        if len(changed) > BRIEF_FILES:
+            lines.append(f"... and {len(changed) - BRIEF_FILES} more")
+    who = f"Another agent ({task.agent})" if task.agent else "Another agent"
+    lines += [
+        "",
+        f"{who} worked on this before you. Nothing here says what works: look at the changes and run "
+        "the tests before you edit. Keep its changes unless they are wrong. First tell me in a few "
+        "lines what is done and what is left.",
+    ]
+    return "\n".join(lines)
+
+
+def route_continue(task_id: str, agent: str | None = None) -> dict[str, object]:
+    """Where a task could carry on instead of its current agent, and the brief for it.
+
+    Planned like an ask: it says which planned tasks would lose their place. Changes nothing;
+    `open_task(..., prompt=brief, take_over=True)` does the move.
+    """
+    from agent_manager import launcher
+
+    task = _find(task_id)
+    if not task.open:
+        return {"ok": False, "reasons": [f"'{task.title}' is {task.status}"]}
+    cfg = _load_config()
+    allowed = [
+        a
+        for a in launcher.AGENTS
+        if a in cfg.enabled_providers()
+        and a != task.agent
+        and (not task.agents or a in task.agents)
+        and agent in (None, a)
+        and launcher.find_binary(a)
+    ]
+    if not allowed:
+        return {"ok": False, "reasons": ["no other installed agent may do this task"]}
+    usages = collector.cached_or_collect(cfg)
+    others = [t for t in tasks_mod.load() if t.id != task.id]
+    before = make_plan(cfg, usages, others)
+    moved = task.model_copy(update={"status": "todo", "agent": None, "session": None})
+    route = _ask_option(cfg, usages, others, moved, before, allowed)
+    if route["ok"]:
+        route["brief"] = brief(task)
+        if task.status == "doing":
+            who = cfg.providers[task.agent].display_name if task.agent in cfg.providers else None
+            route["warnings"] = [
+                f"Stop {who or 'the other session'} on this task first, or both will edit the "
+                "same files",
+                *route["warnings"],
+            ]
+    return route
 
 
 def finish_task(
