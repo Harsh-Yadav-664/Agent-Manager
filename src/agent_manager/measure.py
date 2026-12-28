@@ -57,6 +57,11 @@ def record_start(
     task: Task, provider: str, before: dict[str, Any] | None, resumed: bool = False
 ) -> None:
     """Remember where usage stood. `resumed`: the task was already in progress, so keep its start."""
+    with store.locked():
+        _record_start(task, provider, before, resumed)
+
+
+def _record_start(task: Task, provider: str, before: dict | None, resumed: bool) -> None:
     starts = _read_starts()
     old = starts.get(task.id)
     entry: dict[str, Any] = {
@@ -75,10 +80,11 @@ def record_start(
 
 
 def pop_start(task_id: str) -> dict[str, Any] | None:
-    starts = _read_starts()
-    start = starts.pop(task_id, None)
-    if start is not None:
-        _write_starts(starts)
+    with store.locked():
+        starts = _read_starts()
+        start = starts.pop(task_id, None)
+        if start is not None:
+            _write_starts(starts)
     return start
 
 

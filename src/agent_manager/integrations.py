@@ -95,7 +95,8 @@ def link_block(project: str) -> str:
 
 This repo's work is scheduled by Agent Manager across Claude, Codex and Antigravity.
 Before starting, read `.agent-manager/PLAN.md` (project: `{project}`) or call the MCP tool
-`get_next_task`. Only work on tasks assigned to you, at the stated model tier.
+`get_next_task`. Claim it with `report_progress` (`doing`) before you start, and leave tasks
+that are already taken alone. Only work on tasks assigned to you, at the stated model tier.
 When you finish or get blocked, call `report_progress` (or run `agm done <task-id>`),
 and update `STATUS.md` (done / next / blockers).
 {LINK_END}

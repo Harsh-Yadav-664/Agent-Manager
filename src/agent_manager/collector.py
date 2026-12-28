@@ -96,9 +96,11 @@ def collect(config: Config, only: list[str] | None = None) -> list[ProviderUsage
     at = now()
     for usage in results.values():
         usage.checked_at = at
-    merged = {**{k: v for k, v in previous.items() if k in config.providers}, **results}
-    ordered = [merged[n] for n in config.providers if n in merged and config.providers[n].enabled]
-    store.save_usage(ordered)
+    with store.locked():
+        # Read again: another process may have stored other providers while we were probing.
+        merged = {**{u.provider: u for u in store.load_usage()}, **results}
+        ordered = [merged[n] for n in config.enabled_providers() if n in merged]
+        store.save_usage(ordered)
     return ordered
 
 

@@ -240,6 +240,8 @@ class Task(BaseModel):
     agents: list[str] = Field(default_factory=list)  # allowed providers; empty = any
     status: TaskStatus = "todo"
     notes: str | None = None
+    agent: str | None = None  # who is working on it; only while `doing`
+    session: str | None = None  # which session of that agent, when it told us (MCP does)
     created_at: datetime = Field(default_factory=now)
     done_at: datetime | None = None
     attempt: int = Field(default=1, ge=1)  # goes up each time finished or blocked work is reopened

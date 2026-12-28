@@ -53,6 +53,8 @@ class Assignment(BaseModel):
     confirmed: bool = False  # backed by a current reading; otherwise ask before starting
     ready: bool = True  # False: the agent's short window is used up until `retry_at`
     retry_at: datetime | None = None
+    in_progress: bool = False
+    session: str | None = None  # the session working on it, if it told us
     reason: str
 
 
@@ -128,11 +130,12 @@ class Plan(BaseModel):
         provider: str | None = None,
         project: str | None = None,
         pull_forward: bool = False,
+        session: str | None = None,
     ) -> NextTask:
         """What can start now. Work planned for later needs an explicit `pull_forward`.
 
         Later tasks were checked against the same caps and budgets as today's; only the daily pace
-        holds them back.
+        holds them back. With `session`, tasks that another session is working on are left out.
         """
 
         def mine(items: list[Assignment]) -> list[Assignment]:
@@ -141,6 +144,7 @@ class Plan(BaseModel):
                 for a in items
                 if (not provider or a.provider == provider)
                 and (not project or a.project == project)
+                and not (session and a.session and a.session != session)
             ]
 
         today, later = mine(self.today), mine(self.this_window)
@@ -344,6 +348,8 @@ def _sort_key(task: Task, config: Config, at: datetime) -> tuple:
 
 def _candidates(task: Task, config: Config) -> list[str]:
     enabled = list(config.enabled_providers())
+    if task.status == "doing" and task.agent in enabled:
+        return [task.agent]  # work in progress stays where it is
     if task.agents:
         return [a for a in task.agents if a in enabled]
     preferred = [a for a in config.project(task.project).preferred_agents if a in enabled]
@@ -534,6 +540,8 @@ def make_plan(
             confirmed=confirmed,
             ready=not route.exhausted,
             retry_at=route.retry_at,
+            in_progress=task.status == "doing",
+            session=task.session,
             reason=", ".join(reason_bits),
         )
         (plan.today if when == "today" else plan.this_window).append(a)

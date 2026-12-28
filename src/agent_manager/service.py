@@ -207,59 +207,122 @@ def _assigned_provider(task_id: str) -> str | None:
     return None
 
 
-def start_task(task_id: str, provider: str | None = None) -> Task:
-    known = tasks_mod.find(tasks_mod.load(), task_id)
-    resumed = known is not None and known.status == "doing"
-    task = tasks_mod.update(task_id, status="doing")
-    provider = provider or _assigned_provider(task.id)
-    if provider:
-        before = measure.snapshot(provider, task.tier, config_mod.load())
-        measure.record_start(task, provider, before, resumed)
-    return task
+class TaskTaken(ValueError):
+    """Someone else is working on this task. Only the user can say that they stopped."""
 
 
-def open_task(task_id: str, agent: str, model: str | None, prompt: str | None = None):
-    """Open an agent on a task in its repo. The task counts as started only if the agent opened."""
-    from agent_manager import launcher
+def _check_owner(task: Task, agent: str | None, session: str | None) -> None:
+    if task.status != "doing" or task.agent is None:
+        return
+    other_agent = agent is not None and agent != task.agent
+    other_session = bool(session and task.session and session != task.session)
+    if other_agent or other_session:
+        who = task.agent if other_agent else f"another {task.agent} session"
+        raise TaskTaken(
+            f"'{task.title}' is already being worked on by {who}. If that has stopped, the user "
+            "can hand it over (take_over in MCP, --take-over on the command line)."
+        )
 
+
+def _find(task_id: str) -> Task:
     task = tasks_mod.find(tasks_mod.load(), task_id)
     if task is None:
         raise KeyError(f"no task with id {task_id!r}")
-    before = measure.snapshot(
-        agent, task.tier, config_mod.load()
-    )  # first: the session spends straight away
-    prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
-    result = launcher.open_session(agent, model, prompt, project_folder(task.project))
+    return task
+
+
+def _claim(
+    task_id: str, agent: str | None, session: str | None, take_over: bool
+) -> tuple[Task, Task]:
+    """Make `agent` the one owner of a task, or raise TaskTaken. Returns it before and after."""
+    with store.locked():
+        before = _find(task_id)
+        agent = agent or before.agent or _assigned_provider(before.id)
+        if not take_over:
+            _check_owner(before, agent, session)
+        same = before.status == "doing" and before.agent == agent
+        session = session or (before.session if same and not take_over else None)
+        # Clear first: `update` skips empty values.
+        if before.session and not session:
+            tasks_mod.restore(before.model_copy(update={"session": None}))
+        return before, tasks_mod.update(before.id, status="doing", agent=agent, session=session)
+
+
+def start_task(
+    task_id: str,
+    provider: str | None = None,
+    session: str | None = None,
+    take_over: bool = False,
+) -> Task:
+    """Claim a task for an agent. Of two sessions racing for it, exactly one succeeds."""
+    old, task = _claim(task_id, provider, session, take_over)
+    if task.agent:
+        before = measure.snapshot(task.agent, task.tier, config_mod.load())
+        measure.record_start(task, task.agent, before, resumed=old.status == "doing")
+    return task
+
+
+def open_task(
+    task_id: str,
+    agent: str,
+    model: str | None,
+    prompt: str | None = None,
+    take_over: bool = False,
+):
+    """Open an agent on a task in its repo. The task counts as started only if the agent opened."""
+    from agent_manager import launcher
+
+    old, task = _claim(task_id, agent, None, take_over)
+    try:
+        # Read first: the session starts spending straight away.
+        before = measure.snapshot(agent, task.tier, config_mod.load())
+        prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
+        result = launcher.open_session(agent, model, prompt, project_folder(task.project))
+    except Exception:
+        tasks_mod.restore(old)
+        raise
     if result.ok:
-        resumed = task.status == "doing"
-        task = tasks_mod.update(task.id, status="doing")
-        measure.record_start(task, agent, before, resumed)
-        replan()
+        measure.record_start(task, agent, before, resumed=old.status == "doing")
+    else:
+        tasks_mod.restore(old)
+    replan()
     return result
 
 
 def finish_task(
-    task_id: str, status: str = "done", note: str | None = None, provider: str | None = None
+    task_id: str,
+    status: str = "done",
+    note: str | None = None,
+    provider: str | None = None,
+    session: str | None = None,
+    attempt: int | None = None,
 ) -> Task:
     """Mark a task done/blocked, record it in the ledger and learn its real cost.
 
     Safe to repeat: the same report for the same attempt changes nothing and is charged once.
+    `attempt` is the one the caller worked on; a report about an earlier one changes nothing.
     """
-    task = tasks_mod.find(tasks_mod.load(), task_id)
-    if task is None:
-        raise KeyError(f"no task with id {task_id!r}")
-    reported = [
-        e.status
-        for e in store.read_ledger()
-        if e.task_id == task.id and e.attempt == task.attempt and e.status in ("done", "blocked")
-    ]
-    if task.status == status and status in reported:
-        return task
-    # Reopened by editing tasks.yaml, where nothing counts attempts for us.
-    attempt = task.attempt + 1 if task.open and reported else task.attempt
-    task = tasks_mod.update(task.id, status=status, notes=note, attempt=attempt)
-    start = measure.pop_start(task.id)
-    provider = provider or (start or {}).get("provider") or _assigned_provider(task.id)
+    with store.locked():
+        task = _find(task_id)
+        if attempt is not None and attempt != task.attempt:
+            return task
+        reported = [
+            e.status
+            for e in store.read_ledger()
+            if e.task_id == task.id
+            and e.attempt == task.attempt
+            and e.status in ("done", "blocked")
+        ]
+        if task.status == status and status in reported:
+            return task
+        if session:  # the user may always close a task; another session may not
+            _check_owner(task, None, session)
+        owner = task.agent
+        # Reopened by editing tasks.yaml, where nothing counts attempts for us.
+        number = task.attempt + 1 if task.open and reported else task.attempt
+        task = tasks_mod.update(task.id, status=status, notes=note, attempt=number)
+        start = measure.pop_start(task.id)
+    provider = provider or (start or {}).get("provider") or owner or _assigned_provider(task.id)
     if not provider:
         return task
     cfg = config_mod.load()

@@ -162,6 +162,7 @@ def next(
     console.print(
         f"[bold]{a.title}[/bold] ({a.task_id}) → {a.provider_name}, {a.tier} tier"
         + (f" `{a.model}`" if a.model else "")
+        + (" (in progress)" if a.in_progress else "")
     )
     if not a.confirmed:
         console.print("  [yellow]unconfirmed[/yellow]: check the agent's quota before you start")
@@ -172,10 +173,21 @@ def next(
     console.print(f"  why: {a.reason}")
 
 
+TAKE_OVER = "Take a task from an agent or session that has stopped working on it."
+
+
 @app.command()
-def start(task_id: str, agent: str | None = typer.Option(None, "--agent", "-a")) -> None:
+def start(
+    task_id: str,
+    agent: str | None = typer.Option(None, "--agent", "-a"),
+    take_over: bool = typer.Option(False, "--take-over", help=TAKE_OVER),
+) -> None:
     """Mark a task in progress (records a usage snapshot to learn its real cost)."""
-    t = service.start_task(task_id, provider=agent)
+    try:
+        t = service.start_task(task_id, agent, take_over=take_over)
+    except service.TaskTaken as exc:
+        print(exc)
+        raise typer.Exit(1) from exc
     _replan()
     console.print(f"Started {t.id}: {t.title}")
 
@@ -321,6 +333,7 @@ def open_agent(
     agent: str,
     task_id: str | None = typer.Option(None, "--task", help="Seed with a task, open its repo."),
     tier: str = typer.Option("mid", "--tier", "-t"),
+    take_over: bool = typer.Option(False, "--take-over", help=TAKE_OVER),
 ) -> None:
     """Open an agent in a new terminal window (Windows), optionally on a task."""
     from agent_manager import launcher
@@ -335,7 +348,11 @@ def open_agent(
         tier = task.tier
     model = cfg.providers[agent].models.get(tier) if agent in cfg.providers else None
     if task_id:
-        print(service.open_task(task.id, agent, model).output)
+        try:
+            print(service.open_task(task.id, agent, model, take_over=take_over).output)
+        except service.TaskTaken as exc:
+            print(exc)
+            raise typer.Exit(1) from exc
     else:
         print(launcher.open_session(agent, model, None, None).output)
 
@@ -426,12 +443,9 @@ def task_edit(
 @task_app.command("rm")
 def task_rm(task_id: str) -> None:
     """Delete a task."""
-    items = tasks_mod.load()
-    t = tasks_mod.find(items, task_id)
+    t = tasks_mod.remove(task_id)
     if t is None:
         raise typer.BadParameter(f"no task {task_id}")
-    items.remove(t)
-    tasks_mod.save(items)
     _replan()
     console.print(f"Removed {t.id}")
 

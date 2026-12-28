@@ -5,11 +5,14 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from statistics import median
-from typing import Any
+from typing import IO, Any
 
 from pydantic import BaseModel, Field
 
@@ -46,6 +49,68 @@ def _replace(tmp: str, path: Path) -> None:
         except PermissionError:
             time.sleep(delay)
     os.replace(tmp, path)
+
+
+_held = threading.local()
+
+
+@contextmanager
+def locked(timeout: float = 10.0) -> Iterator[None]:
+    """One process at a time for a read-change-write of our files. Re-entrant within a thread.
+
+    The operating system drops the lock when its owner dies, so a crash never leaves it behind.
+    Keep slow work (probing an agent) outside.
+    """
+    if getattr(_held, "depth", 0):
+        _held.depth += 1
+        try:
+            yield
+        finally:
+            _held.depth -= 1
+        return
+    path = paths.state_dir() / "write.lock"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as fh:
+        deadline = time.monotonic() + timeout
+        while not _try_lock(fh):
+            if time.monotonic() > deadline:
+                raise TimeoutError("another agm process is still writing; try again")
+            time.sleep(0.02)
+        _held.depth = 1
+        try:
+            yield
+        finally:
+            _held.depth = 0
+            _unlock(fh)
+
+
+if os.name == "nt":
+    import msvcrt
+
+    def _try_lock(fh: IO[bytes]) -> bool:
+        fh.seek(0)
+        try:
+            msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fh: IO[bytes]) -> None:
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+
+else:
+    import fcntl
+
+    def _try_lock(fh: IO[bytes]) -> bool:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(fh: IO[bytes]) -> None:
+        fcntl.flock(fh, fcntl.LOCK_UN)
 
 
 def write_json(path: Path, data: Any) -> None:

@@ -303,10 +303,10 @@ function taskCard(a, kind) {
   const agent = kind === "deferred" ? "" : `<span>→ <b>${esc(a.provider_name)}</b> ${esc(a.model || a.tier)}${a.cost != null ? ` · <span title="${a.cost_samples >= 5 ? `From ${a.cost_samples} measured tasks` : `Default guess: ${a.cost_samples} of 5 tasks measured so far`}">~${pct(a.cost)} of window</span>` : ""}${a.uses_reserve ? " · uses reserve" : ""}</span>${a.confirmed ? "" : '<span class="chip">quota not confirmed</span>'}${a.ready ? "" : `<span class="chip">waits for quota${a.retry_at ? " until " + esc(when(a.retry_at)) : ""}</span>`}`;
   const why = kind === "deferred" ? (a.reasons || []).map(esc).join(" · ") : esc(a.reason);
   const id = esc(a.task_id);
-  const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}"${!a.ready ? ' data-warn="This agent has no quota left right now."' : a.confirmed ? "" : ' data-warn="This agent\'s quota could not be verified."'} title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
+  const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}"${a.in_progress ? ' data-warn="This task is already being worked on."' : !a.ready ? ' data-warn="This agent has no quota left right now."' : a.confirmed ? "" : ' data-warn="This agent\'s quota could not be verified."'} title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
   return `<article class="panel task">
     <div><div class="title">${esc(a.title)}</div>
-      <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
+      <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${a.in_progress ? '<span class="chip">in progress</span>' : ""}${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
     <div class="acts">${open}<button class="sm" data-id="${id}" data-s="doing">Start</button><button class="sm" data-id="${id}" data-s="done">Done</button>${kind !== "deferred" ? `<button class="sm ghost" data-id="${id}" data-s="blocked">Block</button>` : ""}</div>
     ${why ? `<div class="why">${why}</div>` : ""}
   </article>`;

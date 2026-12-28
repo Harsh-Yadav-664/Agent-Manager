@@ -123,7 +123,7 @@ def test_finishing_without_a_start_or_on_another_agent(meter, task):
 
 def test_moving_a_running_task_to_another_agent_is_not_a_sample(meter, task):
     service.start_task(task.id, "claude")
-    service.start_task(task.id, "codex")
+    service.start_task(task.id, "codex", take_over=True)
     meter.used = 0.29
     service.finish_task(task.id, provider="codex")
     assert last() == (None, "moved between agents")
