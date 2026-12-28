@@ -164,10 +164,24 @@ def append_ledger(entry: LedgerEntry) -> None:
         fh.write(entry.model_dump_json() + "\n")
 
 
+_ledger_cache: tuple[object, list[LedgerEntry]] = (None, [])
+
+
 def read_ledger(since: datetime | None = None) -> list[LedgerEntry]:
+    """Parsed ledger rows. One plan asks many times, so the last parse is kept until it changes."""
+    global _ledger_cache
     p = paths.ledger_file()
-    if not p.exists():
+    try:
+        stat = p.stat()
+    except FileNotFoundError:
         return []
+    key = (str(p), stat.st_mtime_ns, stat.st_size)
+    if _ledger_cache[0] != key:
+        _ledger_cache = (key, _parse_ledger(p))
+    return [e for e in _ledger_cache[1] if since is None or e.ts >= since]
+
+
+def _parse_ledger(p: Path) -> list[LedgerEntry]:
     out: list[LedgerEntry] = []
     for line in p.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -177,8 +191,7 @@ def read_ledger(since: datetime | None = None) -> list[LedgerEntry]:
             e = LedgerEntry.model_validate_json(line)
         except ValueError:
             continue
-        if since is None or e.ts >= since:
-            out.append(e)
+        out.append(e)
     return out
 
 

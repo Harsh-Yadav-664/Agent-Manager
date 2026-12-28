@@ -22,6 +22,9 @@ UNKNOWN_SCORE = 0.02
 EXHAUSTED = 0.995  # vendors round, so 99.5% counts as nothing left
 EPSILON = 1e-9  # so 0.1 + 0.2 still fits in 0.3
 DUE_SOON = timedelta(days=3)
+MAX_MOVE_TRIES = 60  # each try is a full plan; keeps planning fast with long task lists
+
+Moves = dict[str, tuple[str, str]]  # task id -> (agent to use, title of the task it makes room for)
 
 
 # ------------------------------------------------------------------ output models
@@ -346,8 +349,10 @@ def _sort_key(task: Task, config: Config, at: datetime) -> tuple:
     )
 
 
-def _candidates(task: Task, config: Config) -> list[str]:
+def _candidates(task: Task, config: Config, moves: Moves | None = None) -> list[str]:
     enabled = list(config.enabled_providers())
+    if moves and task.id in moves:
+        return [moves[task.id][0]]
     if task.status == "doing" and task.agent in enabled:
         return [task.agent]  # work in progress stays where it is
     if task.agents:
@@ -362,7 +367,74 @@ def _candidates(task: Task, config: Config) -> list[str]:
 def make_plan(
     config: Config, usages: list[ProviderUsage], tasks: list[Task], at: datetime | None = None
 ) -> Plan:
+    """Plan in priority order, then see if moving one flexible task lets a deferred one in.
+
+    A move is only made when no task that already had a place ends up worse off.
+    """
     at = at or now()
+    plan = _plan_in_order(config, usages, tasks, at, {})
+    by_id = {t.id: t for t in tasks}
+    moves: Moves = {}
+    tries = 0
+    stuck: set[str] = set()
+    while waiting := next((d for d in plan.deferred if d.task_id not in stuck), None):
+        stuck.add(waiting.task_id)  # look at each deferred task once
+        wanted = _candidates(by_id[waiting.task_id], config)
+        options = [
+            (a.task_id, agent)
+            for a in reversed(plan.today + plan.this_window)  # least important first
+            if a.provider in wanted and a.task_id not in moves and not a.in_progress
+            for agent in _candidates(by_id[a.task_id], config)
+            if agent != a.provider
+        ]
+        for task_id, agent in options:
+            if tries >= MAX_MOVE_TRIES:
+                return plan
+            tries += 1
+            trial_moves = {**moves, task_id: (agent, waiting.title)}
+            trial = _plan_in_order(config, usages, tasks, at, trial_moves)
+            placed = {a.task_id for a in trial.today + trial.this_window}
+            if waiting.task_id in placed and not any(c.worse for c in changes(plan, trial)):
+                plan, moves = trial, trial_moves
+                break
+    return plan
+
+
+@dataclass(frozen=True)
+class Change:
+    task_id: str
+    title: str
+    effect: str
+    worse: bool  # the task loses its place, not just its agent
+
+
+def changes(before: Plan, after: Plan) -> list[Change]:
+    """What happens to the tasks placed in `before` when `after` replaces it."""
+    then = {a.task_id: a for a in after.today + after.this_window}
+    out = []
+    for old in before.today + before.this_window:
+        new = then.get(old.task_id)
+        if new is None:
+            worse, effect = True, "no longer fits before the reset"
+        elif old.when == "today" and new.when != "today":
+            worse, effect = True, "moves from today to later"
+        elif new.uses_reserve and not old.uses_reserve:
+            worse, effect = True, f"has to use the {new.provider_name} reserve"
+        elif old.ready and not new.ready:
+            worse, effect = True, f"has to wait for {new.provider_name}'s 5-hour window"
+        elif old.confirmed and not new.confirmed:
+            worse, effect = True, f"moves to {new.provider_name}, whose quota isn't confirmed"
+        elif new.provider != old.provider:
+            worse, effect = False, f"moves from {old.provider_name} to {new.provider_name}"
+        else:
+            continue
+        out.append(Change(old.task_id, old.title, effect, worse))
+    return out
+
+
+def _plan_in_order(
+    config: Config, usages: list[ProviderUsage], tasks: list[Task], at: datetime, moves: Moves
+) -> Plan:
     plan = Plan(generated_at=at)
     by_name = {u.provider: u.as_of(at) for u in usages}
     pools = _Pools(config, by_name, at)
@@ -384,7 +456,7 @@ def make_plan(
         urgent = (urgency_class(task, at) <= 1 and eff <= 1) or eff == 0
         reasons: list[str] = []
         best: tuple[float, Route, float, bool] | None = None
-        candidates = _candidates(task, config)
+        candidates = _candidates(task, config, moves)
         if not candidates:
             reasons.append("none of the task's agents are enabled")
         preferred = config.project(task.project).preferred_agents
@@ -519,6 +591,9 @@ def make_plan(
 
         if not route.certain and pool.known:
             reason_bits.append(f"can't tell which limit covers '{model}', so using the fullest one")
+
+        if task.id in moves:
+            reason_bits.append(f"placed here to make room for '{moves[task.id][1]}'")
 
         a = Assignment(
             task_id=task.id,

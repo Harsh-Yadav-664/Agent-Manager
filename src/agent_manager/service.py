@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+from dataclasses import asdict
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from uuid import uuid4
@@ -16,7 +17,7 @@ from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
 from agent_manager.models import LIVE_FOR, Freshness, ProviderUsage, Quality, Task, now
-from agent_manager.planner import DUE_SOON, Plan, make_plan, task_cost
+from agent_manager.planner import DUE_SOON, Plan, changes, make_plan, task_cost
 
 REPO_PLAN_DIR = ".agent-manager"
 
@@ -359,29 +360,6 @@ def _fmt_share(fraction: float) -> str:
     return f"{pct:.0f}%" if pct >= 10 else f"{pct:.1f}%"
 
 
-def _ask_impact(before: Plan, after: Plan) -> list[dict[str, object]]:
-    """Planned tasks an ask would change. `worse` means the task loses its place, not just its agent."""
-    was = {a.task_id: a for a in before.today + before.this_window}
-    now_ = {a.task_id: a for a in after.today + after.this_window}
-    out: list[dict[str, object]] = []
-    for task_id, old in was.items():
-        new = now_.get(task_id)
-        if new is None:
-            worse, effect = True, "no longer fits before the reset"
-        elif old.when == "today" and new.when != "today":
-            worse, effect = True, "moves from today to later"
-        elif new.uses_reserve and not old.uses_reserve:
-            worse, effect = True, f"has to use the {new.provider_name} reserve"
-        elif old.ready and not new.ready:
-            worse, effect = True, f"has to wait for {new.provider_name}'s 5-hour window"
-        elif new.provider != old.provider:
-            worse, effect = False, f"moves from {old.provider_name} to {new.provider_name}"
-        else:
-            continue
-        out.append({"task_id": task_id, "title": old.title, "effect": effect, "worse": worse})
-    return out
-
-
 def _ask_option(
     cfg: Config,
     usages: list[ProviderUsage],
@@ -397,7 +375,7 @@ def _ask_option(
     if a is None:
         d = next((x for x in after.deferred if x.task_id == probe.id), None)
         return {"ok": False, "reasons": d.reasons if d else ["no agent available"]}
-    affected = _ask_impact(before, after)
+    affected = [asdict(c) for c in changes(before, after)]
     summary = next(p for p in before.providers if p.provider == a.provider)
     spare = None if summary.plannable is None else max(0.0, summary.plannable - summary.allocated)
     warnings = []
