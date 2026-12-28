@@ -123,7 +123,9 @@ def _shares_repo(task: Task, repo: Path, since: datetime, cfg: Config) -> bool:
     projects |= {
         t.project
         for t in tasks_mod.load()
-        if t.id != task.id and t.status == "doing" and starts.get(t.id, {}).get("provider") == CLAUDE
+        if t.id != task.id
+        and t.status == "doing"
+        and starts.get(t.id, {}).get("provider") == CLAUDE
     }
     folders = [r for p in projects if (r := _repo(p, cfg)) is not None]
     return any(r == repo or r in repo.parents or repo in r.parents for r in folders)

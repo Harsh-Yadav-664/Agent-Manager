@@ -26,6 +26,7 @@ from agent_manager.models import ProviderUsage, Quality, Window, now
 from agent_manager.providers import manual
 from agent_manager.providers._util import (
     FIVE_HOURS,
+    NO_WINDOW,
     WEEK,
     cli_probes_enabled,
     dig,
@@ -212,6 +213,7 @@ def from_cli(at: datetime) -> ProviderUsage | None:
         timeout=CLI_TIMEOUT,
         cwd=tempfile.gettempdir(),
         stdin=subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
         check=False,
     )
     try:

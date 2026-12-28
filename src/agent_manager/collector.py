@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from concurrent.futures import TimeoutError as FuturesTimeout  # not the builtin before 3.11
 from datetime import datetime, timedelta
 
-from agent_manager import store
+from agent_manager import launcher, store
 from agent_manager.config import Config, ProviderConfig
 from agent_manager.models import CLOCK_SKEW, Freshness, ProviderUsage, Quality, now
 from agent_manager.providers import collector_for
@@ -73,6 +73,10 @@ def collect_one(name: str, cfg: ProviderConfig) -> ProviderUsage:
         )
     usage.provider = name
     usage.kind = cfg.kind
+    # No reading and no CLI: nothing says this agent exists here. A desktop app or a manual
+    # reading does, so a missing CLI alone is not enough.
+    if not usage.known and name in launcher.AGENTS and launcher.find_binary(name) is None:
+        usage.details["not_here"] = True
     return usage
 
 

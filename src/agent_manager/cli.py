@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
+import subprocess
 import sys
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -14,7 +17,16 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from agent_manager import __version__, collector, integrations, paths, render, service, store
+from agent_manager import (
+    __version__,
+    alerts,
+    collector,
+    integrations,
+    paths,
+    render,
+    service,
+    store,
+)
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task, now
@@ -27,12 +39,14 @@ app = typer.Typer(
 task_app = typer.Typer(help="Add, list and edit tasks.", no_args_is_help=True)
 usage_app = typer.Typer(help="Show or set usage readings.", invoke_without_command=True)
 hook_app = typer.Typer(help="Agent hooks (Claude Code status line).", no_args_is_help=True)
+alerts_app = typer.Typer(help="Desktop alerts: limits and deadlines.", no_args_is_help=True)
 schedule_app = typer.Typer(help="Run `agm plan` daily via the OS scheduler.", no_args_is_help=True)
 mcp_app = typer.Typer(help="MCP server for agents.", invoke_without_command=True)
 app.add_typer(task_app, name="task")
 app.add_typer(usage_app, name="usage")
 app.add_typer(hook_app, name="hook")
 app.add_typer(schedule_app, name="schedule")
+app.add_typer(alerts_app, name="alerts")
 app.add_typer(mcp_app, name="mcp")
 
 console = Console()
@@ -610,6 +624,71 @@ def _print_schedule(health: integrations.ScheduleHealth) -> None:
                 at = datetime.fromisoformat(entry[key]).astimezone()
                 detail = f": {entry['last_error']}" if key == "last_error_at" else ""
                 print(f"  {names.get(source, source)} last {what} {at:%a %d %b %H:%M}{detail}")
+
+
+@alerts_app.command("on")
+def alerts_on() -> None:
+    """Check in the background and notify you (Windows). Elsewhere, run `agm alerts watch`."""
+    if platform.system() != "Windows":
+        print("Background alerts are only on Windows so far. Run `agm alerts watch` in a terminal.")
+        raise typer.Exit(1)
+    try:
+        integrations.install_alerts()
+        alerts.deliver("Agent Manager", "Alerts are on.")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"Couldn't turn alerts on: {exc}")
+        raise typer.Exit(1) from exc
+    print(
+        f"Alerts are on: checked every {integrations.ALERTS_EVERY_MINUTES} minutes, except in quiet "
+        "hours (`alerts:` in config.yaml). `agm alerts off` turns them off."
+    )
+
+
+@alerts_app.command("off")
+def alerts_off() -> None:
+    """Stop the background checks."""
+    try:
+        print("Alerts are off." if integrations.uninstall_alerts() else "Alerts were not on.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Couldn't turn alerts off: {exc}")
+        raise typer.Exit(1) from exc
+
+
+@alerts_app.command("status")
+def alerts_status() -> None:
+    """Whether alerts are on, and when they last checked."""
+    if platform.system() == "Windows":
+        try:
+            print("Alerts are on." if integrations.alerts_installed() else "Alerts are off.")
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Can't tell whether alerts are on: {exc}")
+    state = alerts.load_state()
+    print(f"Last check: {state.get('checked_at', 'never')}")
+    if state.get("error"):
+        print(f"Last problem: {state['error']}")
+
+
+@alerts_app.command("check")
+def alerts_check(quiet: bool = typer.Option(False, "--quiet", hidden=True)) -> None:
+    """Check once and notify about anything new."""
+    sent = alerts.check()
+    if not quiet:
+        print("\n".join(sent) or "Nothing new.")
+
+
+@alerts_app.command("watch")
+def alerts_watch(
+    every: int = typer.Option(integrations.ALERTS_EVERY_MINUTES, "--every", min=5, help="Minutes."),
+) -> None:
+    """Keep checking until you press Ctrl+C."""
+    print(f"Checking every {every} minutes. Ctrl+C to stop.")
+    try:
+        while True:
+            for line in alerts.check():
+                print(line)
+            time.sleep(every * 60)
+    except KeyboardInterrupt:
+        pass
 
 
 @schedule_app.command("uninstall")

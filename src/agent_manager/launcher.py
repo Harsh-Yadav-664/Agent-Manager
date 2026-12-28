@@ -16,6 +16,7 @@ from pathlib import Path
 
 from agent_manager import paths
 from agent_manager.providers import antigravity, claude, codex
+from agent_manager.providers._util import NO_WINDOW
 
 ASK_TIMEOUT = 600
 MAX_PROMPT = 20_000
@@ -121,6 +122,7 @@ def run_headless(
             timeout=timeout,
             cwd=_scratch_dir(),
             env=env,
+            creationflags=NO_WINDOW,
             check=False,
         )
         ok = out.returncode == 0

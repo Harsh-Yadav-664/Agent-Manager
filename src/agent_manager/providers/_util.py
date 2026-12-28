@@ -5,6 +5,7 @@ from __future__ import annotations
 import calendar
 import json
 import os
+import subprocess
 from collections.abc import Iterator
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -15,6 +16,8 @@ from agent_manager.models import Window
 UTC = timezone.utc
 FIVE_HOURS = 5 * 3600
 WEEK = 7 * 24 * 3600
+# Without this, a background run on Windows flashes a console window for every command.
+NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def cli_probes_enabled() -> bool:

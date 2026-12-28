@@ -15,12 +15,13 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Now
 
-- Release A (R01–R07) and Release B (R08–R13) are done on `claude/project-thread-enxw05` (PR 1).
-  `claude/project-thread-xqbsoi` builds on it with four fixes found while reviewing R13. Both await
-  the owner's review; merge PR 1 first.
-- **Next: measure task cost from local session logs.** Failing scenario: a task finished without a
-  recorded start is charged the default estimate (6% for a medium task) on every plan, large or
-  small, although the agent's local logs hold the token counts. Needs real, sanitised log samples.
+- Release A and B (R01–R13) are on `claude/project-thread-enxw05` (PR 1). `claude/project-thread-xqbsoi`
+  (PR 2) builds on it with fixes to R12 and R13 and the first two Release C items. Both await the
+  owner's review; merge PR 1 first.
+- **Next: alerts and unfinished work in the dashboard.** Failing scenario: a task whose session was
+  closed stays "in progress"; MCP and desktop alerts say so or could, but the dashboard doesn't.
+- **Needs the owner's laptop:** compare a logged task cost with the change `agm usage` shows for the
+  same task; run `agm alerts on` and see a real notification.
 
 ## Release A: recommendations can be trusted
 
@@ -52,6 +53,14 @@ public, so product, pricing and competitor notes stay in the owner's private roa
       agent. `tests/test_ownership.py`
 - [x] **R08** Move one flexible task before deferring a task only one agent can do. `tests/test_moves.py`
 
+## Release C: see trouble in time
+
+- [x] **C1** Task cost from Claude Code's local logs, so parallel work and rounded percentages no longer
+      hide it. `tests/test_log_costs.py`
+- [x] **C2** Desktop alerts for limits, recovery and deadlines (`agm alerts`). `tests/test_alerts.py`
+- [ ] **C3** Show held or long-running work in the dashboard, with a way to release it.
+- [ ] **C4** Cost from Codex session logs, which hold token counts and percentages side by side.
+
 ## Design decisions
 
 - **Quality is not freshness.** `quality` = how a number was measured, fixed for good.
@@ -72,8 +81,11 @@ public, so product, pricing and competitor notes stay in the owner's private roa
   it was already checked against the same caps and budgets.
 - **A claim lasts until someone ends it.** There is no expiry: silence doesn't prove a session has
   stopped. A new session is told about `held` tasks and may take one over only if the user agrees.
-- **A cost sample is clean or it teaches nothing.** Learned costs need five clean samples; until then
-  the defaults apply and the plan says so.
+- **A cost sample is clean, comes from logs, or teaches nothing.** Clean means nothing else ran on the
+  agent. Logs count tokens in the task's repo, so work elsewhere is fine but another task in the same
+  repo isn't. Learned costs need five samples; until then the defaults apply and the plan says so.
+- **Alerts are few.** One notification per check, each item once, nothing from an unconfirmed reading,
+  nothing in quiet hours, and never switched on silently.
 - **A flexible task moves only if nobody loses.** At most 60 trial plans; no placed task may end up worse.
 - **One attempt, one charge.** The ledger key is task, attempt and provider; the last report wins.
   Blocked work counts as spend only when measured, and never teaches task costs.
@@ -83,7 +95,10 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - `PLAN.md` is a file and can't update itself. It prints a "valid until" time; task commands
   rewrite it, but a hand edit of `tasks.yaml` reaches it only when something next asks for the plan.
 - The first request after a reading expires waits for the vendor CLI (about 6 to 12 s).
-- Tasks can be planned on an enabled agent whose CLI isn't installed here; only Ask checks (R12).
+- An agent with a reading but no CLI still gets tasks: it may be a desktop app. With neither, it gets none.
+- Costs from logs treat every model's tokens alike and assume all Claude use is logged here. Chat on
+  claude.ai isn't, so they lean high.
+- Alerts run in the background on Windows only; elsewhere `agm alerts watch` must stay open.
 - A running task is planned at its full cost even when part of it already shows in the reading, so
   the plan is on the cautious side.
 - An agent used outside Agent Manager can't be seen, so it can still inflate a "clean" cost sample.
@@ -93,6 +108,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
+- 2026-12-28: C1, C2, and agents that aren't on this computer get no tasks.
 - 2026-12-28: R08, R09, R11–R13. The laptop session went offline before updating this file; a cloud
   session checked the pushed code and fixed four ownership and error-handling gaps.
 - 2026-12-28: R04–R07 and R10.

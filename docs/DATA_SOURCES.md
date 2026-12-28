@@ -35,6 +35,9 @@ release, which is why every provider has fallbacks.
 | 4 | Local transcripts `~/.claude/projects/**/*.jsonl` | estimated | Sums tokens in the current 7-day window and divides by a capacity calibrated from past exact readings. |
 | 5 | Manual | manual | `agm usage set claude --weekly 40 --resets "sat 18:00"` |
 
+The same transcripts give the cost of one task: tokens logged in its linked repo between start and finish,
+divided by the calibrated capacity. Only token counts, times and folders are read, never message text.
+
 ## Codex (ChatGPT plans)
 
 | # | Source | Quality | Notes |

@@ -57,6 +57,13 @@ open/start/done buttons, a one-line add-task box, and an **Ask** box: type a one
 it goes to the agent with the most room (read-only, headless), or opens that agent in a new
 terminal. It runs locally on `127.0.0.1` only. From the terminal: `agm ask "..." --run`.
 
+## Desktop alerts
+
+`agm alerts on` (Windows) checks every 15 minutes and notifies you when an agent hits its limit, when it
+is available again, and when a deadline is in trouble. Each is sent once. Quiet hours are 22:00 to 08:00;
+change them under `alerts:` in `config.yaml`. On macOS and Linux, keep `agm alerts watch` running.
+`agm alerts off` stops it. Nothing is sent off your computer.
+
 ## How agents use it
 
 `agm link <repo> -P <project>` adds a short block to the repo's `AGENTS.md`, which Codex and

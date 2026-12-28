@@ -27,7 +27,8 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
   quality label (exact / estimated / manual / unknown) and must never raise.
 - `planner.py` — deterministic planner (no LLM). Units are fractions of a provider's budget window.
 - `service.py` — shared ops for CLI, MCP and dashboard. Read plans through `current_plan()` only. `cli.py` (typer), `mcp_server.py`,
-  `dashboard.py` + `web/index.html`, `integrations.py` (Claude hook, repo linking, scheduler).
+  `dashboard.py` + `web/index.html`, `integrations.py` (Claude hook, repo linking, scheduler),
+  `measure.py` (what a task cost), `alerts.py` (desktop notifications).
 - User data lives in `~/.agent-manager/` (override with `AGM_HOME`); tests isolate it.
 
 ## Hard rules

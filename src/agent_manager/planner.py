@@ -34,6 +34,7 @@ class Alert(BaseModel):
     level: Literal["critical", "warning", "info"]
     kind: str
     message: str
+    task_id: str | None = None  # set when it is about one task
 
 
 class Assignment(BaseModel):
@@ -488,6 +489,9 @@ def _plan_in_order(
             if _hard_ceiling(cfg, config) <= 0:
                 reasons.append(f"{prov}: its share of planned work is 0%")
                 continue
+            if pool.usage.details.get("not_here"):
+                reasons.append(f"{prov}: not found on this computer")
+                continue
             cost = task_cost(task, task.tier, prov, cfg, config)
             cap = config.project(task.project).cap_pct
             if cap is not None:
@@ -560,6 +564,7 @@ def _plan_in_order(
                     Alert(
                         level="critical",
                         kind="deadline-at-risk",
+                        task_id=task.id,
                         message=f"'{task.title}' {_due(task, at)} but no agent can take it: "
                         f"{'; '.join(reasons) or 'no agent available'}{hint}",
                     )
@@ -701,6 +706,7 @@ def _deadline_alerts(plan: Plan, config: Config, tasks: list[Task], at: datetime
                 Alert(
                     level=level,
                     kind="overdue" if urgency == 0 else "deadline-at-risk",
+                    task_id=task.id,
                     message=f"'{task.title}' {_due(task, at)} {problem}.",
                 )
             )
@@ -788,6 +794,16 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
 def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
     week = config.week
     for s in plan.providers:
+        if pools.usages.get(s.provider) and pools.usages[s.provider].details.get("not_here"):
+            plan.alerts.append(
+                Alert(
+                    level="info",
+                    kind="agent-missing",
+                    message=f"{s.name} wasn't found on this computer, so it gets no tasks. Install it, "
+                    f"or set `enabled: false` for {s.provider} in config.yaml.",
+                )
+            )
+            continue
         if s.quality == Quality.UNKNOWN.value:
             plan.alerts.append(
                 Alert(
