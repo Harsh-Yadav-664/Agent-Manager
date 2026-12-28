@@ -127,7 +127,10 @@ def plan(
     quiet: bool = typer.Option(False, "--quiet", help="Only write files (for schedulers)."),
 ) -> None:
     """Read usage, build the plan, write PLAN.md and plan.json."""
-    p = service.build_plan(refresh=not no_refresh)
+    if no_refresh:
+        p = service.build_plan(refresh=False)
+    else:
+        p = service.refresh_plan("schedule" if quiet else "manual")
     if quiet:
         return
     if as_json:
@@ -249,6 +252,10 @@ def doctor() -> None:
         "anthropic-api": "Set ANTHROPIC_ADMIN_KEY (org Admin key) or `agm usage set anthropic-api --spent 12`.",
         "openai-api": "Set OPENAI_ADMIN_KEY or `agm usage set openai-api --spent 12`.",
     }
+    health = integrations.schedule_health()
+    color = {"ok": "green", "unknown": "dim"}.get(health.state, "yellow")
+    console.print(f"[{color}]schedule[/{color}]: ", end="")
+    print(health.message + ("" if health.state == "ok" else " See `agm schedule status`."))
     for u in usages:
         if u.quality.value in ("unknown", "estimated") and u.provider in hints:
             console.print(f"[yellow]{u.provider}[/yellow]: {hints[u.provider]}")
@@ -539,6 +546,38 @@ def hook_uninstall(agent: str = typer.Argument("claude")) -> None:
 def schedule_install(at: str = typer.Option("09:00", "--at", help="HH:MM local time")) -> None:
     """Refresh the plan every day at a fixed time."""
     console.print(integrations.install_schedule(at))
+
+
+@schedule_app.command("status")
+def schedule_status() -> None:
+    """Show whether the daily refresh is on, when it last worked and what went wrong."""
+    _print_schedule(integrations.schedule_health())
+
+
+@schedule_app.command("enable")
+def schedule_enable() -> None:
+    """Turn a disabled daily refresh back on."""
+    _print_schedule(integrations.enable_schedule())
+
+
+def _print_schedule(health: integrations.ScheduleHealth) -> None:
+    print(health.message)
+    if health.state == "disabled":
+        print("  turn it on: agm schedule enable")
+    if health.state == "missing":
+        print("  install it: agm schedule install --at 09:00")
+    for label, at in (("last run", health.last_run), ("next run", health.next_run)):
+        if at is not None:
+            print(f"  {label}: {at.astimezone():%a %d %b %H:%M}")
+    if health.missed_runs:
+        print(f"  missed runs: {health.missed_runs}")
+    names = {"schedule": "daily refresh", "manual": "refresh by hand"}
+    for source, entry in (store.read_json(paths.refresh_log(), {}) or {}).items():
+        for key, what in (("last_success", "worked"), ("last_error_at", "had a problem")):
+            if entry.get(key):
+                at = datetime.fromisoformat(entry[key]).astimezone()
+                detail = f": {entry['last_error']}" if key == "last_error_at" else ""
+                print(f"  {names.get(source, source)} last {what} {at:%a %d %b %H:%M}{detail}")
 
 
 @schedule_app.command("uninstall")

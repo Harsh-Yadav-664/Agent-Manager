@@ -148,6 +148,7 @@
   </header>
 
   <div class="alerts" id="alerts" role="status"></div>
+  <div class="alerts" id="health" role="status"></div>
 
   <section class="panel ask" aria-label="Quick ask">
     <label for="prompt" class="sr">One-off prompt</label>
@@ -406,7 +407,21 @@ async function load() {
     for (const id of ["#alerts", "#agents", "#tabs", "#tasks"]) $(id).innerHTML = "";
   }
 }
-load();
+async function health() {
+  const el = $("#health"); el.innerHTML = "";
+  let h; try { h = await api("/api/health"); } catch { return; }
+  const s = h.schedule, daily = h.refresh.schedule || {};
+  if (s.state === "ok" || s.state === "unknown") return;  // nothing the user has to act on
+  const last = daily.last_success || s.last_run;
+  const what = s.state === "missing" ? " To install it, run agm schedule install." : last ? ` It last ran ${ago(last)}.` : "";
+  el.innerHTML = `<div class="alert ${s.state === "failing" ? "warning" : "info"}"><b>Schedule</b><span>${esc(s.message + what)}</span>${s.state === "disabled" ? '<button class="sm" id="enableSchedule">Turn on</button>' : ""}</div>`;
+  const b = $("#enableSchedule");
+  if (b) b.onclick = async () => {
+    b.disabled = true;
+    try { toast((await api("/api/schedule/enable", {})).message); await health(); } catch (e) { toast(e.message); b.disabled = false; }
+  };
+}
+load(); health();
 setInterval(() => { if (document.visibilityState === "visible") load(); }, 60000);
 </script>
 </body>

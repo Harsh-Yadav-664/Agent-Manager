@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -12,7 +13,7 @@ from agent_manager import __version__, collector, paths, render, store
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
-from agent_manager.models import LIVE_FOR, ProviderUsage, Quality, Task, now
+from agent_manager.models import LIVE_FOR, Freshness, ProviderUsage, Quality, Task, now
 from agent_manager.planner import DUE_SOON, Plan, make_plan, task_cost
 
 STARTS_FILE = "task_starts.json"
@@ -95,6 +96,29 @@ def _load_config() -> Config:
         return config_mod.load()
     except (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError) as exc:
         raise PlanUnavailable(f"can't read {paths.config_file()}: {exc}") from exc
+
+
+def record_refresh(source: str, published: bool, problem: str | None = None) -> None:
+    """Remember the last full refresh per source ("schedule" or "manual"), for `agm schedule status`."""
+    log = store.read_json(paths.refresh_log(), {}) or {}
+    at = now().isoformat()
+    entry = {"last_success": at} if published else dict(log.get(source) or {})
+    if problem is not None:
+        entry |= {"last_error": problem, "last_error_at": at}
+    store.write_json(paths.refresh_log(), {**log, source: entry})
+
+
+def refresh_plan(source: str = "manual") -> Plan:
+    """Read every provider and publish the plan, recording whether that worked."""
+    try:
+        plan = build_plan(refresh=True)
+    except (PlanUnavailable, OSError) as exc:
+        with contextlib.suppress(OSError):
+            record_refresh(source, False, str(exc))
+        raise
+    unread = [s.name for s in plan.providers if s.freshness != Freshness.CURRENT.value]
+    record_refresh(source, True, f"no live reading for {', '.join(unread)}" if unread else None)
+    return plan
 
 
 def build_plan(refresh: bool = True) -> Plan:
@@ -212,8 +236,23 @@ def start_task(task_id: str, provider: str | None = None) -> Task:
 def finish_task(
     task_id: str, status: str = "done", note: str | None = None, provider: str | None = None
 ) -> Task:
-    """Mark a task done/blocked, record it in the ledger and learn its real cost."""
-    task = tasks_mod.update(task_id, status=status, notes=note)
+    """Mark a task done/blocked, record it in the ledger and learn its real cost.
+
+    Safe to repeat: the same report for the same attempt changes nothing and is charged once.
+    """
+    task = tasks_mod.find(tasks_mod.load(), task_id)
+    if task is None:
+        raise KeyError(f"no task with id {task_id!r}")
+    reported = [
+        e.status
+        for e in store.read_ledger()
+        if e.task_id == task.id and e.attempt == task.attempt and e.status in ("done", "blocked")
+    ]
+    if task.status == status and status in reported:
+        return task
+    # Reopened by editing tasks.yaml, where nothing counts attempts for us.
+    attempt = task.attempt + 1 if task.open and reported else task.attempt
+    task = tasks_mod.update(task.id, status=status, notes=note, attempt=attempt)
     starts = store.read_json(paths.state_dir() / STARTS_FILE, {}) or {}
     start = starts.pop(task.id, None)
     store.write_json(paths.state_dir() / STARTS_FILE, starts)
@@ -234,6 +273,7 @@ def finish_task(
     store.append_ledger(
         store.LedgerEntry(
             task_id=task.id,
+            attempt=task.attempt,
             project=task.project,
             provider=provider,
             tier=task.tier,

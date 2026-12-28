@@ -35,6 +35,8 @@ def load(path: Path | None = None) -> list[Task]:
 def _dump(task: Task) -> dict:
     data = task.model_dump(mode="json", exclude_none=True)
     data["priority"] = f"P{task.priority}"
+    if task.attempt == 1:
+        data.pop("attempt", None)
     if not data.get("agents"):
         data.pop("agents", None)
     return data
@@ -73,8 +75,12 @@ def update(task_id: str, path: Path | None = None, **changes) -> Task:
         raise KeyError(f"no task with id {task_id!r}")
     data = t.model_dump()
     data.update({k: v for k, v in changes.items() if v is not None})
-    if changes.get("status") == "done" and not t.done_at:
+    if data["status"] != "done":
+        data["done_at"] = None
+    elif not t.done_at:
         data["done_at"] = now()
+    if not t.open and data["status"] in ("todo", "doing"):
+        data["attempt"] = t.attempt + 1
     new = Task.model_validate(data)
     tasks[tasks.index(t)] = new
     save(tasks, path)

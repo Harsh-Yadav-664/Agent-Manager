@@ -76,6 +76,7 @@ def load_usage() -> list[ProviderUsage]:
 class LedgerEntry(BaseModel):
     ts: datetime = Field(default_factory=now)
     task_id: str
+    attempt: int = 1
     project: str
     provider: str
     tier: str
@@ -111,12 +112,24 @@ def read_ledger(since: datetime | None = None) -> list[LedgerEntry]:
     return out
 
 
-def project_spend(project: str, provider: str, since: datetime | None) -> float:
-    """Measured (or planned, when not measured) spend of a project in the current window."""
-    total = 0.0
+def attempts(since: datetime | None = None) -> list[LedgerEntry]:
+    """The last report of every attempt, so a repeated or corrected report counts once."""
+    latest: dict[tuple[str, int, str], LedgerEntry] = {}
     for e in read_ledger(since):
-        if e.project == project and e.provider == provider and e.status in ("done", "progress"):
-            total += e.actual_cost if e.actual_cost is not None else (e.planned_cost or 0.0)
+        latest[(e.task_id, e.attempt, e.provider)] = e
+    return list(latest.values())
+
+
+def project_spend(project: str, provider: str, since: datetime | None) -> float:
+    """Spend of a project in the current window: measured, or planned for finished work."""
+    total = 0.0
+    for e in attempts(since):
+        if e.project != project or e.provider != provider:
+            continue
+        if e.actual_cost is not None:
+            total += e.actual_cost  # blocked work used quota too
+        elif e.status != "blocked":
+            total += e.planned_cost or 0.0
     return total
 
 
@@ -124,8 +137,9 @@ def calibration_factor(provider: str, size: str | None = None) -> float:
     """Median actual/planned ratio from finished tasks; 1.0 when there is no data."""
     ratios = [
         e.actual_cost / e.planned_cost
-        for e in read_ledger(now() - timedelta(days=60))
+        for e in attempts(now() - timedelta(days=60))
         if e.provider == provider
+        and e.status == "done"  # blocked work says nothing about the cost of finishing
         and e.actual_cost is not None
         and e.planned_cost
         and (size is None or e.size == size)

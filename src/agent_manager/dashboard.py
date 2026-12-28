@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import webbrowser
 from datetime import date
@@ -11,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any
 
-from agent_manager import launcher, service
+from agent_manager import integrations, launcher, paths, service, store
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task
 
@@ -66,6 +67,10 @@ class Handler(BaseHTTPRequestHandler):
             except service.PlanUnavailable as exc:
                 return self._json({"error": str(exc)}, 503)
             return self._json(plan.model_dump(mode="json"))
+        if self.path == "/api/health":  # slow (asks the OS), so apart from the plan
+            health = integrations.schedule_health().model_dump(mode="json")
+            log = store.read_json(paths.refresh_log(), {}) or {}
+            return self._json({"schedule": health, "refresh": log})
         if self.path == "/api/tasks":
             return self._json([t.model_dump(mode="json") for t in tasks_mod.load()])
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
@@ -74,13 +79,18 @@ class Handler(BaseHTTPRequestHandler):
         # Custom header + host check: blocks cross-site requests and DNS rebinding.
         if not self._host_ok() or self.headers.get("X-AGM") != "1":
             return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+        if self.path == "/api/schedule/enable":
+            try:
+                return self._json(integrations.enable_schedule().model_dump(mode="json"))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                return self._json({"error": str(exc)}, 400)
         # Long-running agent calls stay outside the plan lock.
         if self.path in ("/api/route", "/api/ask", "/api/open"):
             return self._agent_call()
         try:
             with _lock:
                 if self.path == "/api/refresh":
-                    plan = service.build_plan(refresh=True)
+                    plan = service.refresh_plan()
                     return self._json(plan.model_dump(mode="json"))
                 if self.path == "/api/tasks":
                     b = self._body()

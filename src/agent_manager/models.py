@@ -189,6 +189,7 @@ class Task(BaseModel):
     notes: str | None = None
     created_at: datetime = Field(default_factory=now)
     done_at: datetime | None = None
+    attempt: int = Field(default=1, ge=1)  # goes up each time finished or blocked work is reopened
 
     @field_validator("priority", mode="before")
     @classmethod
