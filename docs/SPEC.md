@@ -11,8 +11,8 @@ on rolling windows and unused quota is lost. In practice:
 - every agent needs re-explaining what to work on.
 
 Meters already exist (ccusage, usage-cli, ai-limits, menu-bar apps). Routers exist
-(AgentPool, cedr, llm-router). Manual planners exist (SprintFleet skill). **None combine live
-quota with deadlines, priorities and per-project caps into an automatic plan that agents read.**
+(AgentPool, cedr, llm-router). Manual planners exist (SprintFleet skill). What we add is live
+quota combined with deadlines, priorities and per-project caps in one plan that agents read.
 
 ## Positioning
 

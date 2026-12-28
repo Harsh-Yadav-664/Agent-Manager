@@ -10,6 +10,18 @@ Every reading carries a **quality** label so the planner (and you) know how far 
 | `manual` | Entered by you (`agm usage set ...`) |
 | `unknown` | Nothing available; the planner falls back to priority-only ordering |
 
+Quality says how a number was measured. **Freshness** says whether it still holds, per provider:
+
+| Freshness | Meaning |
+|---|---|
+| `current` | Read in the last 30 minutes (24 hours for manual) with no reset since |
+| `stale` | Older than that, or the last attempt to re-read it failed. The number is still shown |
+| `reset-unverified` | A window reset after the reading. Usage is assumed to be 0, not measured |
+| `unknown` | No usable reading |
+
+Work is marked **unconfirmed** unless it rests on a `current` exact or manual reading. Each provider is
+re-read on its own schedule: 10 minutes after the last attempt, or at once when a reset passes.
+
 Last verified: 4 December 2026 on Windows 11 (Claude Code 2.1, Codex, Antigravity 2.35.2, agy 1.5.1). These sources are partly undocumented and can change with any
 release, which is why every provider has fallbacks.
 
