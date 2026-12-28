@@ -532,8 +532,8 @@ def test_agy_fixture_before_and_after_its_reset():
     assert weekly(NOW).used == pytest.approx(0.196, abs=0.001)
     assert weekly(NOW).resets_at > NOW
     late = weekly(NOW + timedelta(days=7))
-    assert late.used == 0
-    assert late.resets_at is None
+    assert late.used == 0 and late.reset_inferred
+    assert late.last_used == pytest.approx(0.196, abs=0.001)
 
 
 def test_find_agy_in_gemini_bin(isolated_home, monkeypatch):

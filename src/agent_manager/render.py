@@ -7,9 +7,27 @@ from datetime import datetime
 from rich.console import Console
 from rich.table import Table
 
-from agent_manager.planner import Assignment, Plan, ProviderSummary
+from agent_manager.models import Freshness, now
+from agent_manager.planner import Assignment, Plan, ProviderSummary, fmt_age
 
 QUALITY_MARK = {"exact": "live", "estimated": "estimate", "manual": "manual", "unknown": "unknown"}
+
+
+def data_label(
+    quality: str, freshness: str, fetched_at: datetime | None, at: datetime | None = None
+) -> str:
+    """One wording for how far a reading can be trusted, shared by every text output."""
+    if freshness == Freshness.RESET_UNVERIFIED.value:
+        return "reset, not re-read"
+    if freshness == Freshness.STALE.value and fetched_at is not None:
+        return f"{fmt_age((at or now()) - fetched_at)} old"
+    return QUALITY_MARK[quality]
+
+
+def _used(s: ProviderSummary) -> str:
+    if s.freshness == Freshness.RESET_UNVERIFIED.value:
+        return "?" if s.last_used is None else f"? (was {_pct(s.last_used)})"
+    return _pct(s.used)
 
 
 def _pct(v: float | None) -> str:
@@ -20,19 +38,20 @@ def _when(dt: datetime | None) -> str:
     return dt.astimezone().strftime("%a %d %b %H:%M") if dt else "—"
 
 
-def _provider_line(s: ProviderSummary) -> str:
+def _provider_line(s: ProviderSummary, at: datetime) -> str:
     if s.used is None:
         return f"| {s.name} | unknown | — | — | — | {QUALITY_MARK[s.quality]} |"
     short = f"{_pct(s.short_used)}" if s.short_used is not None else "—"
     return (
-        f"| {s.name} | {_pct(s.used)} used | {_pct(s.plannable)} plannable, "
+        f"| {s.name} | {_used(s)} used | {_pct(s.plannable)} plannable, "
         f"{_pct(s.allocated)} planned | {short} | {_when(s.resets_at)} | "
-        f"{QUALITY_MARK[s.quality]} ({s.source}) |"
+        f"{data_label(s.quality, s.freshness, s.fetched_at, at)} ({s.source}) |"
     )
 
 
 def _task_line(a: Assignment) -> str:
-    parts = [f"- [ ] **{a.title}** `{a.task_id}` — {a.project}, P{a.priority}"]
+    mark = "" if a.confirmed else "UNCONFIRMED "
+    parts = [f"- [ ] {mark}**{a.title}** `{a.task_id}` — {a.project}, P{a.priority}"]
     if a.deadline:
         parts.append(f", due {a.deadline}")
     model = f"{a.provider_name} · {a.tier} tier"
@@ -58,10 +77,14 @@ def to_markdown(plan: Plan, project: str | None = None) -> str:
         f"_Generated {_when(plan.generated_at)} by Agent Manager. Do not edit by hand; "
         "run `agm plan` to refresh._",
         "",
+        f"_Valid until {_when(plan.valid_until)}, or until a task or setting changes. After that, "
+        "ask `get_next_task` or run `agm next`._",
+        "",
         "## Agent rules",
         "",
         "1. Work on the first task below that is assigned to you. Use the stated model tier.",
-        "2. Do not start tasks assigned to other agents or marked deferred.",
+        "2. Do not start tasks assigned to other agents or marked deferred. Ask the user before "
+        "starting one marked UNCONFIRMED: its quota could not be verified.",
         "3. When you finish or get blocked, report it: MCP tool `report_progress`, or "
         "`agm done <task-id>` / `agm block <task-id> --note ...`.",
         "4. Keep the repo's `STATUS.md` up to date (done / next / blockers) before ending a session.",
@@ -78,7 +101,7 @@ def to_markdown(plan: Plan, project: str | None = None) -> str:
         "| Agent | Window | Plan | 5h | Resets | Data |",
         "|---|---|---|---|---|---|",
     ]
-    out += [_provider_line(s) for s in plan.providers]
+    out += [_provider_line(s, plan.generated_at) for s in plan.providers]
     out += ["", "## Today", ""]
     out += [_task_line(a) for a in today] or ["_Nothing scheduled for today._"]
     out += ["", "## Later this window", ""]
@@ -106,14 +129,16 @@ def print_plan(plan: Plan, console: Console | None = None) -> None:
         color = {"exact": "green", "estimated": "yellow", "manual": "cyan", "unknown": "red"}[
             s.quality
         ]
+        if s.freshness in (Freshness.STALE.value, Freshness.RESET_UNVERIFIED.value):
+            color = "yellow"
         t.add_row(
             s.name,
-            _pct(s.used),
+            _used(s),
             _pct(s.plannable),
             _pct(s.allocated) if s.used is not None else "—",
             _pct(s.short_used),
             _when(s.resets_at),
-            f"[{color}]{QUALITY_MARK[s.quality]}[/{color}]",
+            f"[{color}]{data_label(s.quality, s.freshness, s.fetched_at, plan.generated_at)}[/{color}]",
         )
     console.print(t)
     style = {"critical": "bold red", "warning": "yellow", "info": "cyan"}
@@ -133,7 +158,7 @@ def print_plan(plan: Plan, console: Console | None = None) -> None:
                 a.project,
                 f"P{a.priority}",
                 a.deadline or "",
-                a.provider,
+                a.provider if a.confirmed else f"{a.provider} (unconfirmed)",
                 f"{a.tier} · {a.model or ''}",
                 "?" if a.cost is None else f"{a.cost * 100:.0f}%",
             )

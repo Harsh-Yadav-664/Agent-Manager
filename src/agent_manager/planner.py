@@ -16,10 +16,11 @@ from pydantic import BaseModel, Field
 
 from agent_manager import store
 from agent_manager.config import Config, ProviderConfig
-from agent_manager.models import TIER_ORDER, ProviderUsage, Quality, Task, Window, now
+from agent_manager.models import TIER_ORDER, Freshness, ProviderUsage, Quality, Task, Window, now
 
 UNKNOWN_DAILY_TASKS = 5  # per agent per day when usage is unknown
 UNKNOWN_SCORE = 0.02
+DUE_SOON = timedelta(days=3)
 
 
 # ------------------------------------------------------------------ output models
@@ -47,6 +48,7 @@ class Assignment(BaseModel):
     when: Literal["today", "this-window"]
     urgent: bool = False
     uses_reserve: bool = False
+    confirmed: bool = False  # backed by a current reading; otherwise ask before starting
     reason: str
 
 
@@ -72,8 +74,10 @@ class ProviderSummary(BaseModel):
     name: str
     kind: str
     quality: str
+    freshness: str = Freshness.UNKNOWN.value
     source: str
     used: float | None = None
+    last_used: float | None = None  # measured before an unverified reset
     remaining: float | None = None
     plannable: float | None = None
     allocated: float = 0.0
@@ -90,6 +94,8 @@ class ProviderSummary(BaseModel):
 
 class Plan(BaseModel):
     generated_at: datetime = Field(default_factory=now)
+    valid_until: datetime | None = None
+    revision: str | None = None  # fingerprint of the inputs, see service.input_revision
     providers: list[ProviderSummary] = Field(default_factory=list)
     today: list[Assignment] = Field(default_factory=list)
     this_window: list[Assignment] = Field(default_factory=list)
@@ -235,7 +241,7 @@ def urgency_class(task: Task, at: datetime) -> int:
         return 2
     if dl < at:
         return 0
-    if dl - at <= timedelta(days=3):
+    if dl - at <= DUE_SOON:
         return 1
     return 2
 
@@ -276,7 +282,7 @@ def make_plan(
 ) -> Plan:
     at = at or now()
     plan = Plan(generated_at=at)
-    by_name = {u.provider: u for u in usages}
+    by_name = {u.provider: u.as_of(at) for u in usages}
     pools = _Pools(config, by_name, at)
     planned_project_spend: dict[tuple[str, str], float] = {}
 
@@ -403,6 +409,9 @@ def make_plan(
             reason_bits.append(f"{pool.provider} usage unknown: ordered by priority only")
         if pool.hot:
             reason_bits.append("5h window is hot: start after it cools")
+        confirmed = pool.usage.confirmed(at)
+        if not confirmed and pool.known:
+            reason_bits.append(f"quota not confirmed: {_doubt(pool.usage, at)}")
 
         a = Assignment(
             task_id=task.id,
@@ -420,6 +429,7 @@ def make_plan(
             when=when,
             urgent=urgent,
             uses_reserve=uses_reserve,
+            confirmed=confirmed,
             reason=", ".join(reason_bits),
         )
         (plan.today if when == "today" else plan.this_window).append(a)
@@ -436,6 +446,24 @@ def make_plan(
     _window_alerts(plan, pools, config, at)
     _sort_alerts(plan)
     return plan
+
+
+def fmt_age(age: timedelta) -> str:
+    minutes = max(0, int(age.total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60}h" if minutes < 48 * 60 else f"{minutes // 1440} days"
+
+
+def _doubt(usage: ProviderUsage, at: datetime) -> str:
+    """Why a known reading can't be relied on, in the user's words."""
+    age = fmt_age(at - usage.fetched_at)
+    fresh = usage.freshness(at)
+    if fresh == Freshness.RESET_UNVERIFIED:
+        return f"window reset since the last reading {age} ago"
+    if fresh == Freshness.STALE:
+        return f"last reading was {age} ago"
+    return "estimated from local logs"
 
 
 def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
@@ -458,8 +486,10 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
             notes = list(usage.errors[:2])
         else:
             notes = []
-        if usage.details.get("stale_minutes") is not None:
-            notes.append(f"last live reading {usage.details['stale_minutes']} min ago")
+        fresh = usage.freshness(at)
+        if fresh in (Freshness.STALE, Freshness.RESET_UNVERIFIED):
+            notes.append(_doubt(usage, at))
+            notes += [e for e in usage.errors[:1] if e not in notes]
         if usage.details.get("note"):
             notes.append(str(usage.details["note"]))
         plan.providers.append(
@@ -468,8 +498,10 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
                 name=cfg.display_name or name,
                 kind=cfg.kind,
                 quality=usage.quality.value,
+                freshness=fresh.value,
                 source=usage.source,
                 used=w.used if w else None,
+                last_used=w.last_used if w else None,
                 remaining=w.remaining if w else None,
                 plannable=main.plannable,
                 allocated=allocated,
@@ -508,6 +540,15 @@ def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> N
                 )
             )
             continue
+        if s.freshness in (Freshness.STALE.value, Freshness.RESET_UNVERIFIED.value):
+            plan.alerts.append(
+                Alert(
+                    level="warning",
+                    kind="usage-unconfirmed",
+                    message=f"{s.name}: {_doubt(pools.usages[s.provider], at)}. "
+                    "Its tasks are suggestions until a new reading succeeds.",
+                )
+            )
         if s.short_used is not None and s.short_used * 100 >= week.short_window_hot_pct:
             when = s.short_resets_at.astimezone().strftime("%H:%M") if s.short_resets_at else "soon"
             plan.alerts.append(
@@ -526,7 +567,8 @@ def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> N
                     message=f"{s.name}: {s.used * 100:.0f}% used, {s.pace:.1f}x faster than an even pace.",
                 )
             )
-        if s.plannable is not None and s.resets_at is not None:
+        current = s.freshness == Freshness.CURRENT.value
+        if current and s.plannable is not None and s.resets_at is not None:
             hours_left = (s.resets_at - at).total_seconds() / 3600
             leftover = s.plannable - s.allocated
             if hours_left <= week.use_it_or_lose_it_hours and leftover >= 0.15:

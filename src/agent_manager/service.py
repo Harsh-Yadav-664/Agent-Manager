@@ -2,28 +2,142 @@
 
 from __future__ import annotations
 
+import hashlib
+from datetime import datetime, time, timedelta
 from pathlib import Path
 
-from agent_manager import collector, paths, render, store
+import yaml
+
+from agent_manager import __version__, collector, paths, render, store
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
-from agent_manager.models import ProviderUsage, Quality, Task, now
-from agent_manager.planner import Plan, make_plan, task_cost
+from agent_manager.config import Config
+from agent_manager.models import LIVE_FOR, ProviderUsage, Quality, Task, now
+from agent_manager.planner import DUE_SOON, Plan, make_plan, task_cost
 
 STARTS_FILE = "task_starts.json"
 REPO_PLAN_DIR = ".agent-manager"
 
 
+class PlanUnavailable(RuntimeError):
+    """The plan's inputs can't be read, so there is no plan to act on (never fall back to an old one)."""
+
+
+# ------------------------------------------------------------------ the current plan
+
+
+def input_revision() -> str:
+    """Fingerprint of everything a plan is computed from, so any edit makes the saved plan obsolete."""
+    h = hashlib.sha256(__version__.encode())
+    for path in (
+        paths.tasks_file(),
+        paths.config_file(),
+        paths.links_file(),
+        paths.usage_cache(),
+        paths.manual_usage_file(),
+        paths.ledger_file(),
+    ):
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            data = b"\0missing"
+        except OSError as exc:
+            raise PlanUnavailable(f"can't read {path}: {exc}") from exc
+        h.update(f"{path.name}:{len(data)}:".encode())
+        h.update(data)
+    return h.hexdigest()
+
+
+def _valid_until(
+    config: Config, usages: list[ProviderUsage], tasks: list[Task], at: datetime
+) -> datetime:
+    """The next moment the same inputs would give a different plan or a reading is due again."""
+    by_name = {u.provider: u for u in usages}
+    midnight = datetime.combine(at.astimezone().date() + timedelta(days=1), time.min).astimezone()
+    bounds = [midnight]
+    for name in config.enabled_providers():
+        u = by_name.get(name)
+        if u is None or collector.needs_refresh(u, at):
+            return at
+        confirmed = u.confirmed(at)
+        recheck = LIVE_FOR if confirmed else collector.MAX_AGE
+        bounds.append((u.checked_at or u.fetched_at) + recheck)
+        if confirmed and u.quality != Quality.MANUAL:
+            bounds.append(u.fetched_at + LIVE_FOR)
+        bounds += [w.resets_at for w in u.windows if w.resets_at is not None]
+    for t in tasks:
+        deadline = t.deadline_dt()
+        if t.open and deadline is not None:
+            bounds += [deadline - DUE_SOON, deadline]
+    return min(b for b in bounds if b > at)
+
+
+def _compute(usages: list[ProviderUsage] | None = None) -> Plan:
+    """Plan from the files as they are now; `usages` defaults to the cached readings. No probes."""
+    try:
+        # Fingerprint first: an edit that lands while we compute must invalidate this plan.
+        revision = input_revision()
+        cfg = config_mod.load()
+        tasks = tasks_mod.load()
+        if usages is None:
+            usages = collector.cached(cfg)
+        at = now()
+        plan = make_plan(cfg, usages, tasks, at)
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError) as exc:
+        raise PlanUnavailable(f"can't build a plan: {exc}") from exc
+    plan.revision = revision
+    plan.valid_until = _valid_until(cfg, usages, tasks, at)
+    return plan
+
+
+def _load_config() -> Config:
+    try:
+        return config_mod.load()
+    except (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError) as exc:
+        raise PlanUnavailable(f"can't read {paths.config_file()}: {exc}") from exc
+
+
 def build_plan(refresh: bool = True) -> Plan:
+    """Build and publish the plan. refresh=False re-reads only the providers that are due."""
     paths.ensure_home()
-    cfg = config_mod.load()
-    usages = collector.collect(cfg) if refresh else collector.cached_or_collect(cfg)
-    plan = make_plan(cfg, usages, tasks_mod.load())
+    cfg = _load_config()
+    plan = _compute(collector.collect(cfg) if refresh else collector.cached_or_collect(cfg))
     write_outputs(plan)
     return plan
 
 
+def replan() -> Plan:
+    """Rebuild and publish straight after an edit, from cached readings, without probing."""
+    paths.ensure_home()
+    plan = _compute()
+    write_outputs(plan)
+    return plan
+
+
+def current_plan() -> Plan:
+    """The plan every interface must answer from.
+
+    Reuses the saved plan only while its inputs are unchanged and it hasn't expired; otherwise
+    rebuilds. Raises PlanUnavailable rather than returning an outdated plan.
+    """
+    plan = load_plan()
+    if (
+        plan is not None
+        and plan.valid_until is not None
+        and plan.generated_at <= now() < plan.valid_until
+        and plan.revision == input_revision()
+    ):
+        return plan
+    return build_plan(refresh=False)
+
+
+def preview_plan() -> Plan:
+    """The current plan from cached readings only: writes nothing, probes nothing (status line)."""
+    return _compute()
+
+
 def load_plan() -> Plan | None:
+    """The last saved plan, however old. For history only; use `current_plan` to act on."""
     data = store.read_json(paths.plan_json())
     if not data:
         return None
@@ -36,7 +150,7 @@ def load_plan() -> Plan | None:
 def write_outputs(plan: Plan) -> list[Path]:
     written = []
     store.write_json(paths.plan_json(), plan.model_dump(mode="json"))
-    paths.plan_md().write_text(render.to_markdown(plan), encoding="utf-8")
+    store.write_text(paths.plan_md(), render.to_markdown(plan))
     written.append(paths.plan_md())
     cfg = config_mod.load()
     for name, proj in cfg.projects.items():
@@ -48,7 +162,7 @@ def write_outputs(plan: Plan) -> list[Path]:
         target = repo / REPO_PLAN_DIR / "PLAN.md"
         try:
             target.parent.mkdir(exist_ok=True)
-            target.write_text(render.to_markdown(plan, project=name), encoding="utf-8")
+            store.write_text(target, render.to_markdown(plan, project=name))
             written.append(target)
         except OSError:
             continue
@@ -60,7 +174,7 @@ def write_outputs(plan: Plan) -> list[Path]:
 
 def _budget_used(provider: str, usages: list[ProviderUsage]) -> tuple[float, str] | None:
     u = next((x for x in usages if x.provider == provider), None)
-    if u is None or u.quality not in (Quality.EXACT, Quality.MANUAL):
+    if u is None or not u.confirmed(now()):
         return None
     w = u.budget_window()
     if w is None:
@@ -169,6 +283,7 @@ def route_ask(
         "tier": a.tier,
         "cost": a.cost,
         "reason": a.reason,
+        "confirmed": a.confirmed,
         "installed": launcher.find_binary(a.provider) is not None,
     }
 

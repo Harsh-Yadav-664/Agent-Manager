@@ -20,12 +20,11 @@ from typing import Any
 
 from agent_manager import __version__, paths
 from agent_manager.config import ProviderConfig
-from agent_manager.models import ProviderUsage, Quality, Window, now
+from agent_manager.models import UTC, ProviderUsage, Quality, Window, now
 from agent_manager.providers import manual
 from agent_manager.providers._util import (
     parse_time,
     pct_to_fraction,
-    roll_forward,
     tail_lines,
     window_name_for_minutes,
 )
@@ -48,15 +47,12 @@ def _window(raw: dict[str, Any], at: datetime, ref_time: datetime | None = None)
     if resets is None and raw.get("resets_in_seconds") is not None and ref_time is not None:
         resets = ref_time + timedelta(seconds=float(raw["resets_in_seconds"]))
     length = int(minutes * 60) if minutes else None
-    if resets is not None and resets <= at:
-        resets = roll_forward(resets, length, at) if length else None
-        used = 0.0
     return Window(
         name=window_name_for_minutes(minutes),
         used=used,
         resets_at=resets,
         length_seconds=length,
-    )
+    ).rolled(at)
 
 
 def parse_rate_limits(
@@ -171,7 +167,7 @@ def from_app_server(at: datetime) -> ProviderUsage | None:
 # ------------------------------------------------------------------ session logs
 
 
-def latest_session_rate_limits(sessions: Path | None = None) -> tuple[dict, datetime | None] | None:
+def latest_session_rate_limits(sessions: Path | None = None) -> tuple[dict, datetime] | None:
     sessions = sessions or codex_home() / "sessions"
     if not sessions.exists():
         return None
@@ -187,7 +183,9 @@ def latest_session_rate_limits(sessions: Path | None = None) -> tuple[dict, date
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else row
             rl = payload.get("rate_limits") if isinstance(payload, dict) else None
             if isinstance(rl, dict) and (rl.get("primary") or rl.get("secondary")):
-                return rl, parse_time(row.get("timestamp"))
+                # Without a timestamp the file's own age is the best we have; never "now".
+                written = datetime.fromtimestamp(f.stat().st_mtime, UTC)
+                return rl, parse_time(row.get("timestamp")) or written
     return None
 
 
@@ -203,7 +201,7 @@ def from_sessions(at: datetime) -> ProviderUsage | None:
         provider="codex",
         quality=Quality.EXACT,
         source="codex-session-log",
-        fetched_at=ts or at,
+        fetched_at=ts,
         windows=windows,
         plan_name=rl.get("plan_type"),
         details={"note": "snapshot from your last Codex session"},

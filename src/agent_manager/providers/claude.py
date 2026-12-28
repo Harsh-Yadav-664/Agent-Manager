@@ -59,11 +59,8 @@ def parse_statusline_rate_limits(rate_limits: dict[str, Any], at: datetime) -> l
         resets = parse_time(w.get("resets_at"))
         if used is None:
             continue
-        if resets is not None and resets <= at:
-            # Window rolled over since the snapshot; usage restarted from zero.
-            resets = roll_forward(resets, length, at)
-            used = 0.0
-        windows.append(Window(name=name, used=used, resets_at=resets, length_seconds=length))
+        window = Window(name=name, used=used, resets_at=resets, length_seconds=length)
+        windows.append(window.rolled(at))
     return windows
 
 
@@ -271,9 +268,8 @@ def parse_oauth_usage(data: dict[str, Any], at: datetime) -> list[Window]:
         if used is None:
             continue
         resets = parse_time(w.get("resets_at"))
-        if resets is not None and resets <= at:
-            resets, used = roll_forward(resets, length, at), 0.0
-        windows.append(Window(name=name, used=used, resets_at=resets, length_seconds=length))
+        window = Window(name=name, used=used, resets_at=resets, length_seconds=length)
+        windows.append(window.rolled(at))
     return windows
 
 

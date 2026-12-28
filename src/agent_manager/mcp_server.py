@@ -24,9 +24,11 @@ INSTRUCTIONS = (
 server = _Server(name="agent-manager", instructions=INSTRUCTIONS, version=__version__)
 
 
+UNCONFIRMED = "This is a suggestion: the agent's quota could not be verified. Ask the user before starting it."
+
+
 def _plan(refresh: bool = False):
-    plan = None if refresh else service.load_plan()
-    return plan or service.build_plan(refresh=refresh)
+    return service.build_plan(refresh=True) if refresh else service.current_plan()
 
 
 @server.tool()
@@ -43,12 +45,29 @@ def get_budget(refresh: bool = False) -> list[dict[str, Any]]:
 
 @server.tool()
 def get_next_task(agent: str, project: str | None = None) -> dict[str, Any]:
-    """The next task assigned to `agent` (claude | codex | antigravity | api name), or a message."""
-    plan = _plan()
+    """The next task assigned to `agent` (claude | codex | antigravity | api name), or a message.
+
+    status: confirmed (go ahead) | unconfirmed (ask the user first) | no_task | unavailable.
+    """
+    try:
+        plan = _plan()
+    except service.PlanUnavailable as exc:
+        return {"task": None, "status": "unavailable", "message": f"No current plan: {exc}"}
     a = plan.next_for(provider=agent, project=project)
     if a is None:
-        return {"task": None, "message": f"No task is assigned to {agent} right now."}
-    return {"task": a.model_dump(mode="json"), "alerts": [x.message for x in plan.alerts[:3]]}
+        return {
+            "task": None,
+            "status": "no_task",
+            "message": f"No task is assigned to {agent} right now.",
+        }
+    out = {
+        "task": a.model_dump(mode="json"),
+        "status": "confirmed" if a.confirmed else "unconfirmed",
+        "alerts": [x.message for x in plan.alerts[:3]],
+    }
+    if not a.confirmed:
+        out["message"] = UNCONFIRMED
+    return out
 
 
 @server.tool()

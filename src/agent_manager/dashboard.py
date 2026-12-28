@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import webbrowser
-from datetime import date, timedelta
+from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
@@ -13,11 +13,10 @@ from typing import Any
 
 from agent_manager import launcher, service
 from agent_manager import tasks as tasks_mod
-from agent_manager.models import Task, now
+from agent_manager.models import Task
 
 _lock = threading.Lock()
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
-STALE_PLAN = timedelta(minutes=30)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -61,10 +60,11 @@ class Handler(BaseHTTPRequestHandler):
             html = resources.files("agent_manager").joinpath("web/index.html").read_bytes()
             return self._send(200, html, "text/html; charset=utf-8")
         if self.path == "/api/plan":
-            with _lock:
-                plan = service.load_plan()
-                if plan is None or now() - plan.generated_at > STALE_PLAN:
-                    plan = service.build_plan(refresh=False)
+            try:
+                with _lock:
+                    plan = service.current_plan()
+            except service.PlanUnavailable as exc:
+                return self._json({"error": str(exc)}, 503)
             return self._json(plan.model_dump(mode="json"))
         if self.path == "/api/tasks":
             return self._json([t.model_dump(mode="json") for t in tasks_mod.load()])
@@ -113,6 +113,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": "bad status"}, 400)
                     plan = service.build_plan(refresh=False)
                     return self._json(plan.model_dump(mode="json"))
+        except service.PlanUnavailable as exc:
+            return self._json({"error": str(exc)}, 503)
         except (KeyError, ValueError) as exc:
             return self._json({"error": str(exc)}, 400)
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")

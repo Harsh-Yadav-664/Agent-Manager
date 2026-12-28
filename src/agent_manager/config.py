@@ -201,9 +201,8 @@ def _merge_links(cfg: Config) -> None:
     """Repos linked with `agm link` live in state/links.json so config.yaml is never rewritten."""
     import json
 
-    links_path = paths.state_dir() / "links.json"
     try:
-        links = json.loads(links_path.read_text(encoding="utf-8"))
+        links = json.loads(paths.links_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
     for project, repo in (links or {}).items():

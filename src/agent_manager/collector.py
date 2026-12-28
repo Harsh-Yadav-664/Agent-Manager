@@ -3,48 +3,62 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import timedelta
+from concurrent.futures import TimeoutError as FuturesTimeout  # not the builtin before 3.11
+from datetime import datetime, timedelta
 
 from agent_manager import store
 from agent_manager.config import Config, ProviderConfig
-from agent_manager.models import ProviderUsage, Quality, Window, now
+from agent_manager.models import CLOCK_SKEW, Freshness, ProviderUsage, Quality, now
 from agent_manager.providers import collector_for
-from agent_manager.providers._util import roll_forward
+from agent_manager.providers._util import parse_time
 
 LAST_GOOD_MAX_AGE = timedelta(days=7)
 COLLECT_TIMEOUT = 45.0
+MAX_AGE = timedelta(minutes=10)  # re-read a provider after this long
 
 
 def _reuse_last_good(fresh: ProviderUsage, previous: ProviderUsage | None) -> ProviderUsage:
-    """If the live read failed, keep the previous exact reading (usage only grows until reset)."""
-    if fresh.quality == Quality.EXACT or previous is None:
-        return fresh
-    if previous.quality != Quality.EXACT:
-        return fresh
+    """Keep the previous exact reading when the live read failed or only found older numbers.
+
+    Usage only grows until the reset, so an old reading is still a useful lower bound. It keeps its
+    own quality and measurement time and is marked `live_read_failed`; see `freshness()`.
+    """
     at = now()
-    if at - previous.fetched_at > LAST_GOOD_MAX_AGE:
+    if previous is None or previous.quality != Quality.EXACT:
         return fresh
-    if fresh.quality == Quality.MANUAL and fresh.fetched_at > previous.fetched_at:
-        return fresh  # a newer manual reading wins
-    windows: list[Window] = []
-    for w in previous.windows:
-        if w.resets_at is not None and w.resets_at <= at:
-            if not w.length_seconds:
-                continue
-            w = w.model_copy(
-                update={"used": 0.0, "resets_at": roll_forward(w.resets_at, w.length_seconds, at)}
-            )
-        windows.append(w)
-    if not windows:
+    age = at - previous.fetched_at
+    if age > LAST_GOOD_MAX_AGE or age < -CLOCK_SKEW:
         return fresh
-    age = int((at - previous.fetched_at).total_seconds() // 60)
-    return previous.model_copy(
+    if fresh.quality in (Quality.EXACT, Quality.MANUAL) and fresh.fetched_at >= previous.fetched_at:
+        return fresh
+    aged = previous.as_of(at)
+    if (
+        aged.freshness(at) == Freshness.RESET_UNVERIFIED
+        and fresh.known
+        and fresh.freshness(at) != Freshness.RESET_UNVERIFIED
+    ):
+        return fresh  # an estimate of the new window beats an exact reading of the old one
+    return aged.model_copy(
         update={
-            "windows": windows,
-            "errors": fresh.errors,
-            "details": {**previous.details, "stale_minutes": age, "live_read_failed": True},
+            "errors": fresh.errors or previous.errors,
+            "details": {**previous.details, "live_read_failed": True},
         }
     )
+
+
+def needs_refresh(usage: ProviderUsage, at: datetime, max_age: timedelta = MAX_AGE) -> bool:
+    """Whether one provider is due for another read, judged on its own."""
+    checked = usage.checked_at or usage.fetched_at
+    if at - checked >= max_age or checked - at > CLOCK_SKEW:
+        return True
+    # It was live when read and has since gone stale or crossed a reset.
+    if usage.confirmed(checked) and not usage.confirmed(at):
+        return True
+    entry = store.get_manual(usage.provider)
+    if entry is None:
+        return usage.quality == Quality.MANUAL  # cleared by the user
+    entered = parse_time(entry.get("entered_at"))
+    return entered is not None and entered > checked
 
 
 def collect_one(name: str, cfg: ProviderConfig) -> ProviderUsage:
@@ -72,26 +86,36 @@ def collect(config: Config, only: list[str] | None = None) -> list[ProviderUsage
             for fut in as_completed(futures, timeout=COLLECT_TIMEOUT):
                 name = futures[fut]
                 results[name] = _reuse_last_good(fut.result(), previous.get(name))
-        except TimeoutError:
+        except FuturesTimeout:
             pass
         for fut, name in futures.items():
             if name not in results:
                 fut.cancel()
                 fresh = ProviderUsage(provider=name, quality=Quality.UNKNOWN, errors=["timed out"])
                 results[name] = _reuse_last_good(fresh, previous.get(name))
+    at = now()
+    for usage in results.values():
+        usage.checked_at = at
     merged = {**{k: v for k, v in previous.items() if k in config.providers}, **results}
     ordered = [merged[n] for n in config.providers if n in merged and config.providers[n].enabled]
     store.save_usage(ordered)
     return ordered
 
 
-def cached_or_collect(
-    config: Config, max_age: timedelta = timedelta(minutes=10)
-) -> list[ProviderUsage]:
-    cached = store.load_usage()
-    enabled = set(config.enabled_providers())
-    if cached and {u.provider for u in cached} >= enabled:
-        newest = max(u.fetched_at for u in cached)
-        if now() - newest < max_age:
-            return [u for u in cached if u.provider in enabled]
-    return collect(config)
+def cached(config: Config) -> list[ProviderUsage]:
+    """Last known readings of the enabled providers, aged to now. Never runs a probe."""
+    at = now()
+    known = {u.provider: u for u in store.load_usage()}
+    return [known[n].as_of(at) for n in config.enabled_providers() if n in known]
+
+
+def cached_or_collect(config: Config, max_age: timedelta = MAX_AGE) -> list[ProviderUsage]:
+    """Cached readings, re-reading only the providers that are due."""
+    at = now()
+    known = {u.provider: u for u in store.load_usage()}
+    due = [
+        n
+        for n in config.enabled_providers()
+        if n not in known or needs_refresh(known[n], at, max_age)
+    ]
+    return collect(config, only=due) if due else cached(config)

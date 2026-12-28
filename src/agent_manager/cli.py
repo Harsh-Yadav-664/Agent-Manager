@@ -81,6 +81,14 @@ def parse_deadline(text: str | None) -> date | datetime | None:
     return parse_when(text)
 
 
+def _replan() -> None:
+    """Republish PLAN.md after an edit. The edit is already saved, so a failure is only reported."""
+    try:
+        service.replan()
+    except (service.PlanUnavailable, OSError) as exc:
+        print(f"Saved, but the plan could not be rebuilt: {exc}")
+
+
 # ------------------------------------------------------------------ top-level commands
 
 
@@ -133,7 +141,11 @@ def next(
     project: str | None = typer.Option(None, "--project", "-P"),
 ) -> None:
     """Show the next task (optionally for one agent / project)."""
-    p = service.load_plan() or service.build_plan(refresh=True)
+    try:
+        p = service.current_plan()
+    except service.PlanUnavailable as exc:
+        print(exc)
+        raise typer.Exit(2) from exc
     a = p.next_for(provider=agent, project=project)
     if a is None:
         console.print("Nothing assigned.")
@@ -142,6 +154,8 @@ def next(
         f"[bold]{a.title}[/bold] ({a.task_id}) → {a.provider_name}, {a.tier} tier"
         + (f" `{a.model}`" if a.model else "")
     )
+    if not a.confirmed:
+        console.print("  [yellow]unconfirmed[/yellow]: check the agent's quota before you start")
     if a.launch:
         console.print(f"  start: {a.launch}")
     console.print(f"  why: {a.reason}")
@@ -151,6 +165,7 @@ def next(
 def start(task_id: str, agent: str | None = typer.Option(None, "--agent", "-a")) -> None:
     """Mark a task in progress (records a usage snapshot to learn its real cost)."""
     t = service.start_task(task_id, provider=agent)
+    _replan()
     console.print(f"Started {t.id}: {t.title}")
 
 
@@ -195,7 +210,7 @@ def link(repo: Path, project: str = typer.Option(..., "--project", "-P")) -> Non
     """Link a repo to a project: writes .agent-manager/PLAN.md there and points AGENTS.md at it."""
     paths.ensure_home()
     changed = integrations.link_repo(repo, project)
-    links_path = paths.state_dir() / "links.json"
+    links_path = paths.links_file()
     links = store.read_json(links_path, {}) or {}
     links[project] = str(repo.expanduser().resolve())
     store.write_json(links_path, links)
@@ -216,7 +231,8 @@ def doctor() -> None:
         t.add_column(col)
     for u in usages:
         notes = "; ".join(u.errors) or ", ".join(f"{k}={v}" for k, v in u.details.items()) or "ok"
-        t.add_row(u.provider, u.quality.value, u.source, notes)
+        label = render.data_label(u.quality.value, u.freshness(now()).value, u.fetched_at)
+        t.add_row(u.provider, label, u.source, notes)
     console.print(t)
     hints = {
         "claude": "Run `agm hook install claude`, then use Claude Code once; or "
@@ -255,6 +271,8 @@ def ask(
         + ")"
     )
     print(f"   why: {route['reason']}")
+    if not route.get("confirmed"):
+        print("   unconfirmed: this agent's quota could not be verified")
     if not route.get("installed"):
         print(f"   {route['agent']} CLI is not installed on this machine")
         raise typer.Exit(1)
@@ -318,6 +336,7 @@ def task_add(
         notes=notes,
     )
     tasks_mod.add(t)
+    _replan()
     console.print(f"Added {t.id}: {t.title}")
 
 
@@ -369,6 +388,7 @@ def task_edit(
         status=status,
         agents=agent or None,
     )
+    _replan()
     console.print(f"Updated {t.id}")
 
 
@@ -381,6 +401,7 @@ def task_rm(task_id: str) -> None:
         raise typer.BadParameter(f"no task {task_id}")
     items.remove(t)
     tasks_mod.save(items)
+    _replan()
     console.print(f"Removed {t.id}")
 
 
@@ -401,15 +422,16 @@ def usage_show(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")
     for col in ("Agent", "Window", "Used", "Resets", "Data"):
         t.add_column(col)
     for u in usages:
+        label = render.data_label(u.quality.value, u.freshness(now()).value, u.fetched_at)
         if not u.windows:
-            t.add_row(u.provider, "—", "—", "—", u.quality.value)
+            t.add_row(u.provider, "—", "—", "—", label)
         for w in u.windows:
             t.add_row(
                 u.provider,
                 w.label or w.name,
-                f"{w.used * 100:.0f}%",
+                "?" if w.reset_inferred else f"{w.used * 100:.0f}%",
                 w.resets_at.astimezone().strftime("%a %d %b %H:%M") if w.resets_at else "—",
-                f"{u.quality.value} · {u.source}",
+                f"{label} · {u.source}",
             )
     console.print(t)
 
@@ -477,10 +499,12 @@ def hook_claude_statusline() -> None:
         v = (rl.get(key) or {}).get("used_percentage")
         if v is not None:
             bits.append(f"{label} {float(v):.0f}%")
-    p = service.load_plan()
-    nxt = p.next_for(provider="claude") if p else None
+    try:
+        nxt = service.preview_plan().next_for(provider="claude")
+    except service.PlanUnavailable:
+        nxt = None  # never break the status line
     if nxt:
-        bits.append(f"next: {nxt.title[:40]}")
+        bits.append(f"{'next' if nxt.confirmed else 'next (unconfirmed)'}: {nxt.title[:40]}")
     model = (payload.get("model") or {}).get("display_name")
     print(" · ".join(([model] if model else []) + bits))
 
