@@ -67,7 +67,7 @@ def _valid_until(
         bounds += [w.resets_at for w in u.windows if w.resets_at is not None]
     for t in tasks:
         deadline = t.deadline_dt()
-        if t.open and deadline is not None:
+        if t.status != "done" and deadline is not None:
             bounds += [deadline - DUE_SOON, deadline]
     return min(b for b in bounds if b > at)
 

@@ -141,6 +141,7 @@ def plan(
 def next(
     agent: str | None = typer.Option(None, "--agent", "-a"),
     project: str | None = typer.Option(None, "--project", "-P"),
+    later: bool = typer.Option(False, "--later", help="Also offer work planned for later."),
 ) -> None:
     """Show the next task (optionally for one agent / project)."""
     try:
@@ -148,9 +149,12 @@ def next(
     except service.PlanUnavailable as exc:
         print(exc)
         raise typer.Exit(2) from exc
-    a = p.next_for(provider=agent, project=project)
+    step = p.next_step(agent, project, pull_forward=later)
+    a = step.task
     if a is None:
-        console.print("Nothing assigned.")
+        print(step.message)
+        if step.status == "later":
+            print("Run `agm next --later` to pull it forward.")
         raise typer.Exit(1)
     console.print(
         f"[bold]{a.title}[/bold] ({a.task_id}) → {a.provider_name}, {a.tier} tier"

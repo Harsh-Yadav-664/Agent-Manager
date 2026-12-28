@@ -44,28 +44,24 @@ def get_budget(refresh: bool = False) -> list[dict[str, Any]]:
 
 
 @server.tool()
-def get_next_task(agent: str, project: str | None = None) -> dict[str, Any]:
+def get_next_task(
+    agent: str, project: str | None = None, include_later: bool = False
+) -> dict[str, Any]:
     """The next task assigned to `agent` (claude | codex | antigravity | api name), or a message.
 
-    status: confirmed (go ahead) | unconfirmed (ask the user first) | no_task | unavailable.
+    status: confirmed (go ahead) | unconfirmed (ask the user first) | waiting (no quota until
+    retry_at) | later (nothing left for today) | no_task | unavailable.
+    include_later=True also offers work planned for later; use it only if the user agrees.
     """
     try:
         plan = _plan()
     except service.PlanUnavailable as exc:
         return {"task": None, "status": "unavailable", "message": f"No current plan: {exc}"}
-    a = plan.next_for(provider=agent, project=project)
-    if a is None:
-        return {
-            "task": None,
-            "status": "no_task",
-            "message": f"No task is assigned to {agent} right now.",
-        }
-    out = {
-        "task": a.model_dump(mode="json"),
-        "status": "confirmed" if a.confirmed else "unconfirmed",
-        "alerts": [x.message for x in plan.alerts[:3]],
-    }
-    if not a.confirmed:
+    step = plan.next_step(agent, project, pull_forward=include_later)
+    out = step.model_dump(mode="json", exclude={"task"}, exclude_none=True)
+    out["task"] = step.task and step.task.model_dump(mode="json")
+    out["alerts"] = [x.message for x in plan.alerts[:3]]
+    if step.status == "unconfirmed":
         out["message"] = UNCONFIRMED
     return out
 

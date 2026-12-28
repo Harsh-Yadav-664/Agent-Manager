@@ -51,6 +51,8 @@ def _provider_line(s: ProviderSummary, at: datetime) -> str:
 
 def _task_line(a: Assignment) -> str:
     mark = "" if a.confirmed else "UNCONFIRMED "
+    if not a.ready:
+        mark = f"WAIT until {_when(a.retry_at)} " if a.retry_at else "WAIT "
     parts = [f"- [ ] {mark}**{a.title}** `{a.task_id}` — {a.project}, P{a.priority}"]
     if a.deadline:
         parts.append(f", due {a.deadline}")
@@ -82,7 +84,8 @@ def to_markdown(plan: Plan, project: str | None = None) -> str:
         "",
         "## Agent rules",
         "",
-        "1. Work on the first task below that is assigned to you. Use the stated model tier.",
+        "1. Work on the first task under Today that is assigned to you and not marked WAIT. Use the "
+        "stated model tier. Start work listed under Later only if the user asks.",
         "2. Do not start tasks assigned to other agents or marked deferred. Ask the user before "
         "starting one marked UNCONFIRMED: its quota could not be verified.",
         "3. When you finish or get blocked, report it: MCP tool `report_progress`, or "
@@ -158,7 +161,9 @@ def print_plan(plan: Plan, console: Console | None = None) -> None:
                 a.project,
                 f"P{a.priority}",
                 a.deadline or "",
-                a.provider if a.confirmed else f"{a.provider} (unconfirmed)",
+                a.provider
+                + ("" if a.ready else " (waiting)")
+                + ("" if a.confirmed else " (unconfirmed)"),
                 f"{a.tier} · {a.model or ''}",
                 "?" if a.cost is None else f"{a.cost * 100:.0f}%",
             )
