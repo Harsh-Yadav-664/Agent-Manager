@@ -19,7 +19,8 @@ INSTRUCTIONS = (
     "Agent Manager schedules work across AI agents by deadline, priority and remaining quota. "
     "At the start of a session call get_next_task with your agent name (claude, codex or "
     "antigravity). Before you start, claim the task with report_progress(status='doing'); if it is "
-    "already taken, leave it alone. Work only on that task at the stated model tier. When you "
+    "already taken, leave it alone. If get_next_task lists `held` tasks, tell the user: work may have "
+    "been interrupted there. Work only on that task at the stated model tier. When you "
     "finish or get blocked, call report_progress again. Never edit PLAN.md yourself."
 )
 
@@ -57,6 +58,8 @@ def get_next_task(
 
     status: confirmed (go ahead) | unconfirmed (ask the user first) | waiting (no quota until
     retry_at) | later (nothing left for today) | no_task | unavailable.
+    held: tasks another session of this agent has in progress. If that session was closed or
+    crashed they are unfinished: ask the user, then claim one with take_over=True.
     include_later=True also offers work planned for later; use it only if the user agrees.
     """
     try:

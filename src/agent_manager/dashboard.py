@@ -12,11 +12,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any
 
+import yaml
+
 from agent_manager import integrations, launcher, paths, service, store
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task
 
 _lock = threading.Lock()
+UNREADABLE = (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError)
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
 
 
@@ -72,7 +75,10 @@ class Handler(BaseHTTPRequestHandler):
             log = store.read_json(paths.refresh_log(), {}) or {}
             return self._json({"schedule": health, "refresh": log})
         if self.path == "/api/tasks":
-            return self._json([t.model_dump(mode="json") for t in tasks_mod.load()])
+            try:
+                return self._json([t.model_dump(mode="json") for t in tasks_mod.load()])
+            except UNREADABLE as exc:
+                return self._json({"error": f"can't read {paths.tasks_file()}: {exc}"}, 503)
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 
     def do_POST(self) -> None:  # noqa: N802
@@ -129,6 +135,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(exc)}, 503)
         except (KeyError, ValueError) as exc:
             return self._json({"error": str(exc)}, 400)
+        except UNREADABLE as exc:  # a file with a typo in it, or one another process is holding
+            return self._json({"error": str(exc)}, 503)
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
 
     def _agent_call(self) -> None:
@@ -154,7 +162,9 @@ class Handler(BaseHTTPRequestHandler):
             model = b.get("model") or None
             if b.get("task_id"):
                 with _lock:
-                    result = service.open_task(str(b["task_id"]), agent, model, prompt)
+                    result = service.open_task(
+                        str(b["task_id"]), agent, model, prompt, b.get("take_over") is True
+                    )
                 return self._json(launcher.as_dict(result))
             if prompt:
                 approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
@@ -165,7 +175,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(launcher.as_dict(result))
         except KeyError as exc:
             return self._json({"error": str(exc)}, 404)
-        except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
+        except (RuntimeError, *UNREADABLE) as exc:
             return self._json({"error": str(exc)}, 400)
 
     def _decide(self, route: dict[str, Any]) -> None:

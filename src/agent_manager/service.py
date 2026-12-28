@@ -213,12 +213,12 @@ class TaskTaken(ValueError):
 
 
 def _check_owner(task: Task, agent: str | None, session: str | None) -> None:
-    if task.status != "doing" or task.agent is None:
+    if task.status != "doing":
         return
-    other_agent = agent is not None and agent != task.agent
+    other_agent = bool(agent and task.agent and agent != task.agent)
     other_session = bool(session and task.session and session != task.session)
     if other_agent or other_session:
-        who = task.agent if other_agent else f"another {task.agent} session"
+        who = task.agent if other_agent else f"another {task.agent or 'agent'} session"
         raise TaskTaken(
             f"'{task.title}' is already being worked on by {who}. If that has stopped, the user "
             "can hand it over (take_over in MCP, --take-over on the command line)."
@@ -233,14 +233,21 @@ def _find(task_id: str) -> Task:
 
 
 def _claim(
-    task_id: str, agent: str | None, session: str | None, take_over: bool
+    task_id: str,
+    agent: str | None,
+    session: str | None,
+    take_over: bool,
+    new_session: bool = False,
 ) -> tuple[Task, Task]:
-    """Make `agent` the one owner of a task, or raise TaskTaken. Returns it before and after."""
+    """Make `agent` the one owner of a task, or raise TaskTaken. Returns it before and after.
+
+    `new_session`: a session is about to be opened, so any session already on the task is another.
+    """
     with store.locked():
         before = _find(task_id)
         agent = agent or before.agent or _assigned_provider(before.id)
         if not take_over:
-            _check_owner(before, agent, session)
+            _check_owner(before, agent, uuid4().hex if new_session else session)
         same = before.status == "doing" and before.agent == agent
         session = session or (before.session if same and not take_over else None)
         # Clear first: `update` skips empty values.
@@ -273,7 +280,7 @@ def open_task(
     """Open an agent on a task in its repo. The task counts as started only if the agent opened."""
     from agent_manager import launcher
 
-    old, task = _claim(task_id, agent, None, take_over)
+    old, task = _claim(task_id, agent, None, take_over, new_session=True)
     try:
         # Read first: the session starts spending straight away.
         before = measure.snapshot(agent, task.tier, config_mod.load())

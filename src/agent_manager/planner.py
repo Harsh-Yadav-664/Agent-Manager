@@ -61,6 +61,11 @@ class Assignment(BaseModel):
     reason: str
 
 
+class HeldTask(BaseModel):
+    task_id: str
+    title: str
+
+
 class NextTask(BaseModel):
     """What to do now, or why there is nothing to do now."""
 
@@ -68,6 +73,7 @@ class NextTask(BaseModel):
     task: Assignment | None = None  # only set when it can be started now
     message: str | None = None
     retry_at: datetime | None = None
+    held: list[HeldTask] = Field(default_factory=list)  # in progress in another session
 
 
 class Deferred(BaseModel):
@@ -138,9 +144,24 @@ class Plan(BaseModel):
         """What can start now. Work planned for later needs an explicit `pull_forward`.
 
         Later tasks were checked against the same caps and budgets as today's; only the daily pace
-        holds them back. With `session`, tasks that another session is working on are left out.
+        holds them back. With `session`, tasks that another session is working on are not offered
+        but listed in `held`: that session may have ended without reporting.
         """
+        step = self._next_step(provider, project, pull_forward, session)
+        step.held = [
+            HeldTask(task_id=a.task_id, title=a.title)
+            for a in self.today + self.this_window
+            if (not provider or a.provider == provider)
+            and (not project or a.project == project)
+            and session
+            and a.session
+            and a.session != session
+        ]
+        return step
 
+    def _next_step(
+        self, provider: str | None, project: str | None, pull_forward: bool, session: str | None
+    ) -> NextTask:
         def mine(items: list[Assignment]) -> list[Assignment]:
             return [
                 a

@@ -78,6 +78,32 @@ def test_another_agent_cannot_start_a_running_task_unless_told_to(task):
     assert (t.agent, t.session) == ("codex", "s3")
 
 
+def test_a_claim_that_names_no_agent_is_still_exclusive(task):
+    service.start_task(task.id, session="s1")
+    assert tasks.load()[0].agent is None
+    with pytest.raises(service.TaskTaken, match="another agent session"):
+        service.start_task(task.id, session="s2")
+    with pytest.raises(service.TaskTaken):
+        service.start_task(task.id, "claude", "s2")
+    assert service.start_task(task.id, "claude", "s1").agent == "claude"
+
+
+def test_opening_a_task_a_session_is_on_needs_a_take_over(monkeypatch, task):
+    opened = []
+
+    def open_session(agent, *a):
+        opened.append(agent)
+        return launcher.RunResult(agent, True, "opened", 0, "")
+
+    monkeypatch.setattr(launcher, "open_session", open_session)
+    service.start_task(task.id, "claude", "s1")
+    with pytest.raises(service.TaskTaken):
+        service.open_task(task.id, "claude", None)
+    assert not opened and tasks.load()[0].session == "s1"
+    service.open_task(task.id, "claude", None, take_over=True)
+    assert opened == ["claude"] and tasks.load()[0].session is None
+
+
 def test_a_session_can_claim_what_the_user_opened_for_it(task):
     service.start_task(task.id, "claude")
     assert service.start_task(task.id, "claude", "s1").session == "s1"
@@ -120,7 +146,12 @@ def test_next_skips_what_another_session_is_doing():
     free = Task(title="free")
     plan = make_plan(make_config(("claude",)), [sub_usage("claude", 0.0, 3)], [mine, free], NOW)
     assert plan.next_step("claude", session="s1").task.title == "mine"
-    assert plan.next_step("claude", session="s2").task.title == "free"
+    other = plan.next_step("claude", session="s2")
+    assert other.task.title == "free"
+    # After a crash or restart this is the only sign that the work was left unfinished.
+    assert [h.title for h in other.held] == ["mine"]
+    assert not plan.next_step("claude", session="s1").held
+    assert not plan.next_step("codex", session="s2").held
 
 
 @pytest.mark.parametrize("fails", ["raises", "not opened"])

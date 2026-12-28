@@ -72,7 +72,7 @@ claude mcp add agent-manager -- agm mcp
 
 | MCP tool | What it does |
 |---|---|
-| `get_next_task(agent, project?)` | The next task assigned to this agent, with tier/model |
+| `get_next_task(agent, project?)` | The next task assigned to this agent, with tier/model, and any `held` by another session |
 | `report_progress(task_id, status, note?)` | `doing` / `done` / `blocked`; re-plans and returns the next task |
 | `get_plan(project?)` | The plan as Markdown |
 | `get_budget()` | Remaining quota per agent |

@@ -303,7 +303,7 @@ function taskCard(a, kind) {
   const agent = kind === "deferred" ? "" : `<span>→ <b>${esc(a.provider_name)}</b> ${esc(a.model || a.tier)}${a.cost != null ? ` · <span title="${a.cost_samples >= 5 ? `From ${a.cost_samples} measured tasks` : `Default guess: ${a.cost_samples} of 5 tasks measured so far`}">~${pct(a.cost)} of window</span>` : ""}${a.uses_reserve ? " · uses reserve" : ""}</span>${a.confirmed ? "" : '<span class="chip">quota not confirmed</span>'}${a.ready ? "" : `<span class="chip">waits for quota${a.retry_at ? " until " + esc(when(a.retry_at)) : ""}</span>`}`;
   const why = kind === "deferred" ? (a.reasons || []).map(esc).join(" · ") : esc(a.reason);
   const id = esc(a.task_id);
-  const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}"${a.in_progress ? ' data-warn="This task is already being worked on."' : !a.ready ? ' data-warn="This agent has no quota left right now."' : a.confirmed ? "" : ' data-warn="This agent\'s quota could not be verified."'} title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
+  const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}"${a.in_progress ? ' data-take-over="1" data-warn="This task is already being worked on. Opening it hands it to a new session, so stop the other one first."' : !a.ready ? ' data-warn="This agent has no quota left right now."' : a.confirmed ? "" : ' data-warn="This agent\'s quota could not be verified."'} title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
   return `<article class="panel task">
     <div><div class="title">${esc(a.title)}</div>
       <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${a.in_progress ? '<span class="chip">in progress</span>' : ""}${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
@@ -408,7 +408,7 @@ $("#tabs").addEventListener("click", (e) => { const b = e.target.closest("button
 document.body.addEventListener("click", (e) => {
   const o = e.target.closest("button[data-open]");
   if (o && o.dataset.warn && !confirm(o.dataset.warn + " Open it anyway?")) return;
-  if (o) return openAgent(o.dataset.open, o.dataset.task ? { task_id: o.dataset.task } : {});
+  if (o) return openAgent(o.dataset.open, o.dataset.task ? { task_id: o.dataset.task, take_over: !!o.dataset.takeOver } : {});
   const b = e.target.closest("button[data-id]"); if (!b) return;
   run(() => api("/api/tasks/" + encodeURIComponent(b.dataset.id), { status: b.dataset.s }), b);
 });
