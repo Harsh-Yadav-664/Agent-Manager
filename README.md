@@ -156,6 +156,8 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 | `agm link <repo> -P <project>` | Wire a repo's agents to the plan |
 | `agm hook install claude` | Claude Code status line hook (keeps your existing one) |
 | `agm mcp` / `agm mcp config` | Run the MCP server / print client config |
+| `agm release <id>` | Put a task nobody is working on back in the queue |
+| `agm alerts on` / `off` / `status` | Desktop alerts for limits and deadlines |
 | `agm schedule install --at HH:MM` | Daily refresh (Task Scheduler on Windows, cron elsewhere) |
 | `agm schedule status` / `enable` | Is the daily refresh working / turn it back on |
 

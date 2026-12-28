@@ -207,6 +207,20 @@ def start(
 
 
 @app.command()
+def release(task_id: str) -> None:
+    """Put a task in progress back in the queue, because nobody is working on it any more."""
+    task = tasks_mod.find(tasks_mod.load(), task_id)
+    if task is None:
+        raise typer.BadParameter(f"no task {task_id}")
+    if task.status != "doing":
+        print(f"{task.id} is not in progress.")
+        raise typer.Exit(1)
+    tasks_mod.update(task.id, status="todo")
+    print(f"{task.id} is back in the queue.")
+    _replan()
+
+
+@app.command()
 def done(
     task_id: str,
     note: str | None = typer.Option(None, "--note", "-n"),

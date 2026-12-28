@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
 from typer.testing import CliRunner
 
-from agent_manager import launcher, mcp_server, service, store, tasks
+from agent_manager import collector, launcher, mcp_server, service, store, tasks
 from agent_manager.cli import app
 from agent_manager.models import Task
 from agent_manager.planner import make_plan
@@ -190,3 +191,29 @@ def test_cli_start_explains_and_can_take_over(task):
 def test_an_unclaimed_task_adds_nothing_to_the_file(task):
     text = store.paths.tasks_file().read_text(encoding="utf-8")
     assert "session" not in text and "agent:" not in text
+
+
+def test_work_in_progress_for_a_day_is_pointed_out_and_can_be_released(task):
+    t = service.start_task(task.id, "claude", "s1")
+    first = t.started_at
+    assert first and service.start_task(task.id, "claude", "s1").started_at == first
+    usages = [sub_usage("claude", 0.0, 9)]
+
+    def kinds(after):
+        t.started_at = NOW - after
+        p = make_plan(make_config(("claude",)), usages, [t], NOW)
+        assert p.today[0].started_at == t.started_at
+        return [a.kind for a in p.alerts if a.task_id == t.id]
+
+    assert kinds(timedelta(hours=23)) == [] and kinds(timedelta(hours=25)) == ["long-running"]
+    assert CliRunner().invoke(app, ["release", task.id]).exit_code == 0
+    assert tasks.load() == [task]
+    assert CliRunner().invoke(app, ["release", task.id]).exit_code == 1
+
+
+def test_a_plan_expires_when_a_task_becomes_long_running(monkeypatch, task):
+    monkeypatch.setattr(collector, "needs_refresh", lambda *a: False)
+    usages = [sub_usage("claude", 0.0, 9)]
+    t = task.model_copy(update={"status": "doing", "started_at": NOW - timedelta(hours=23.9)})
+    until = service._valid_until(make_config(("claude",)), usages, [t], NOW)
+    assert until == t.started_at + timedelta(hours=24)

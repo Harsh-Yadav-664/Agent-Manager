@@ -306,8 +306,8 @@ function taskCard(a, kind) {
   const open = kind !== "deferred" && AGENT_CLI.includes(a.provider) ? `<button class="sm" data-open="${esc(a.provider)}" data-task="${id}"${a.in_progress ? ' data-take-over="1" data-warn="This task is already being worked on. Opening it hands it to a new session, so stop the other one first."' : !a.ready ? ' data-warn="This agent has no quota left right now."' : a.confirmed ? "" : ' data-warn="This agent\'s quota could not be verified."'} title="Open ${esc(a.provider_name)} on this task in its repo">Open</button>` : "";
   return `<article class="panel task">
     <div><div class="title">${esc(a.title)}</div>
-      <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${a.in_progress ? '<span class="chip">in progress</span>' : ""}${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
-    <div class="acts">${open}<button class="sm" data-id="${id}" data-s="doing">Start</button><button class="sm" data-id="${id}" data-s="done">Done</button>${kind !== "deferred" ? `<button class="sm ghost" data-id="${id}" data-s="blocked">Block</button>` : ""}</div>
+      <div class="meta"><span class="chip p${a.priority}">P${a.priority}</span><span class="chip">${esc(a.project)}</span>${a.in_progress ? `<span class="chip">in progress${a.started_at ? " · started " + ago(a.started_at) : ""}</span>` : ""}${due}${agent}${a.at_risk ? '<span class="chip p0">deadline at risk</span>' : ""}</div></div>
+    <div class="acts">${open}${a.in_progress ? `<button class="sm" data-id="${id}" data-s="todo" title="Nobody is working on it: put it back in the queue">Release</button>` : `<button class="sm" data-id="${id}" data-s="doing">Start</button>`}<button class="sm" data-id="${id}" data-s="done">Done</button>${kind !== "deferred" ? `<button class="sm ghost" data-id="${id}" data-s="blocked">Block</button>` : ""}</div>
     ${why ? `<div class="why">${why}</div>` : ""}
   </article>`;
 }

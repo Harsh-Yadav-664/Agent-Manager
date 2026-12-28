@@ -22,6 +22,7 @@ UNKNOWN_SCORE = 0.02
 EXHAUSTED = 0.995  # vendors round, so 99.5% counts as nothing left
 EPSILON = 1e-9  # so 0.1 + 0.2 still fits in 0.3
 DUE_SOON = timedelta(days=3)
+LONG_RUNNING = timedelta(hours=24)  # in progress this long: more likely forgotten than still going
 MAX_MOVE_TRIES = 60  # each try is a full plan; keeps planning fast with long task lists
 
 Moves = dict[str, tuple[str, str]]  # task id -> (agent to use, title of the task it makes room for)
@@ -58,6 +59,7 @@ class Assignment(BaseModel):
     ready: bool = True  # False: the agent's short window is used up until `retry_at`
     retry_at: datetime | None = None
     in_progress: bool = False
+    started_at: datetime | None = None
     session: str | None = None  # the session working on it, if it told us
     reason: str
 
@@ -642,6 +644,7 @@ def _plan_in_order(
             ready=not route.exhausted,
             retry_at=route.retry_at,
             in_progress=task.status == "doing",
+            started_at=task.started_at,
             session=task.session,
             reason=", ".join(reason_bits),
         )
@@ -656,6 +659,7 @@ def _plan_in_order(
             )
 
     _deadline_alerts(plan, config, tasks, at)
+    _long_running_alerts(plan, at)
     _summaries(plan, pools, config, at)
     _window_alerts(plan, pools, config, at)
     _sort_alerts(plan)
@@ -708,6 +712,20 @@ def _deadline_alerts(plan: Plan, config: Config, tasks: list[Task], at: datetime
                     kind="overdue" if urgency == 0 else "deadline-at-risk",
                     task_id=task.id,
                     message=f"'{task.title}' {_due(task, at)} {problem}.",
+                )
+            )
+
+
+def _long_running_alerts(plan: Plan, at: datetime) -> None:
+    for a in plan.today + plan.this_window:
+        if a.in_progress and a.started_at is not None and at - a.started_at >= LONG_RUNNING:
+            plan.alerts.append(
+                Alert(
+                    level="info",
+                    kind="long-running",
+                    task_id=a.task_id,
+                    message=f"'{a.title}' has been in progress for {fmt_age(at - a.started_at)}. If the "
+                    f"session has ended, open it again or run `agm release {a.task_id}`.",
                 )
             )
 

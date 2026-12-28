@@ -16,10 +16,10 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 ## Now
 
 - Release A and B (R01–R13) are on `claude/project-thread-enxw05` (PR 1). `claude/project-thread-xqbsoi`
-  (PR 2) builds on it with fixes to R12 and R13 and the first two Release C items. Both await the
+  (PR 2) builds on it with fixes to R12 and R13 and the first Release C items. Both await the
   owner's review; merge PR 1 first.
-- **Next: alerts and unfinished work in the dashboard.** Failing scenario: a task whose session was
-  closed stays "in progress"; MCP and desktop alerts say so or could, but the dashboard doesn't.
+- **Next: C4.** Failing scenario: a Codex task that ran next to other Codex work gets the default cost,
+  although its session log holds token counts and percentages.
 - **Needs the owner's laptop:** compare a logged task cost with the change `agm usage` shows for the
   same task; run `agm alerts on` and see a real notification.
 
@@ -58,7 +58,8 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - [x] **C1** Task cost from Claude Code's local logs, so parallel work and rounded percentages no longer
       hide it. `tests/test_log_costs.py`
 - [x] **C2** Desktop alerts for limits, recovery and deadlines (`agm alerts`). `tests/test_alerts.py`
-- [ ] **C3** Show held or long-running work in the dashboard, with a way to release it.
+- [x] **C3** The dashboard shows how long work has been in progress and can release it; after a day an
+      alert points it out. `agm release`. `tests/test_ownership.py`
 - [ ] **C4** Cost from Codex session logs, which hold token counts and percentages side by side.
 
 ## Design decisions
@@ -101,6 +102,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - Alerts run in the background on Windows only; elsewhere `agm alerts watch` must stay open.
 - A running task is planned at its full cost even when part of it already shows in the reading, so
   the plan is on the cautious side.
+- Quota used by a task that is released instead of finished is not charged to its project.
 - An agent used outside Agent Manager can't be seen, so it can still inflate a "clean" cost sample.
 - A hand edit of `tasks.yaml` saved at the same moment as an `agm` write can still be lost: editors
   don't take our lock.
@@ -108,7 +110,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
-- 2026-12-28: C1, C2, and agents that aren't on this computer get no tasks.
+- 2026-12-28: C1–C3, and agents that aren't on this computer get no tasks.
 - 2026-12-28: R08, R09, R11–R13. The laptop session went offline before updating this file; a cloud
   session checked the pushed code and fixed four ownership and error-handling gaps.
 - 2026-12-28: R04–R07 and R10.

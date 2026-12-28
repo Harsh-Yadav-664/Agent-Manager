@@ -93,7 +93,9 @@ def _update(task_id: str, path: Path | None, changes: dict) -> Task:
     elif not t.done_at:
         data["done_at"] = now()
     if data["status"] != "doing":
-        data["agent"] = data["session"] = None  # nobody is working on it any more
+        data["agent"] = data["session"] = data["started_at"] = None  # nobody is on it any more
+    elif t.status != "doing":
+        data["started_at"] = now()
     if not t.open and data["status"] in ("todo", "doing"):
         data["attempt"] = t.attempt + 1
     new = Task.model_validate(data)

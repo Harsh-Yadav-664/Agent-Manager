@@ -17,7 +17,7 @@ from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
 from agent_manager.models import LIVE_FOR, Freshness, ProviderUsage, Quality, Task, now
-from agent_manager.planner import DUE_SOON, Plan, changes, make_plan, task_cost
+from agent_manager.planner import DUE_SOON, LONG_RUNNING, Plan, changes, make_plan, task_cost
 
 REPO_PLAN_DIR = ".agent-manager"
 
@@ -72,6 +72,8 @@ def _valid_until(
         deadline = t.deadline_dt()
         if t.status != "done" and deadline is not None:
             bounds += [deadline - DUE_SOON, deadline]
+        if t.status == "doing" and t.started_at is not None:
+            bounds.append(t.started_at + LONG_RUNNING)
     return min(b for b in bounds if b > at)
 
 
