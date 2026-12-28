@@ -11,14 +11,13 @@ from uuid import uuid4
 
 import yaml
 
-from agent_manager import __version__, collector, paths, render, store
+from agent_manager import __version__, collector, measure, paths, render, store
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
 from agent_manager.models import LIVE_FOR, Freshness, ProviderUsage, Quality, Task, now
 from agent_manager.planner import DUE_SOON, Plan, make_plan, task_cost
 
-STARTS_FILE = "task_starts.json"
 REPO_PLAN_DIR = ".agent-manager"
 
 
@@ -198,16 +197,6 @@ def write_outputs(plan: Plan) -> list[Path]:
 # ------------------------------------------------------------------ progress + calibration
 
 
-def _budget_used(provider: str, usages: list[ProviderUsage]) -> tuple[float, str] | None:
-    u = next((x for x in usages if x.provider == provider), None)
-    if u is None or not u.confirmed(now()):
-        return None
-    w = u.budget_window()
-    if w is None:
-        return None
-    return w.used, w.resets_at.isoformat() if w.resets_at else ""
-
-
 def _assigned_provider(task_id: str) -> str | None:
     plan = load_plan()
     if not plan:
@@ -219,20 +208,31 @@ def _assigned_provider(task_id: str) -> str | None:
 
 
 def start_task(task_id: str, provider: str | None = None) -> Task:
+    known = tasks_mod.find(tasks_mod.load(), task_id)
+    resumed = known is not None and known.status == "doing"
     task = tasks_mod.update(task_id, status="doing")
     provider = provider or _assigned_provider(task.id)
     if provider:
-        cfg = config_mod.load()
-        snap = _budget_used(provider, collector.collect(cfg, only=[provider]))
-        starts = store.read_json(paths.state_dir() / STARTS_FILE, {}) or {}
-        starts[task.id] = {
-            "provider": provider,
-            "used": snap[0] if snap else None,
-            "window": snap[1] if snap else None,
-            "at": now().isoformat(),
-        }
-        store.write_json(paths.state_dir() / STARTS_FILE, starts)
+        measure.record_start(task, provider, measure.snapshot(provider, config_mod.load()), resumed)
     return task
+
+
+def open_task(task_id: str, agent: str, model: str | None, prompt: str | None = None):
+    """Open an agent on a task in its repo. The task counts as started only if the agent opened."""
+    from agent_manager import launcher
+
+    task = tasks_mod.find(tasks_mod.load(), task_id)
+    if task is None:
+        raise KeyError(f"no task with id {task_id!r}")
+    before = measure.snapshot(agent, config_mod.load())  # first: the session spends straight away
+    prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
+    result = launcher.open_session(agent, model, prompt, project_folder(task.project))
+    if result.ok:
+        resumed = task.status == "doing"
+        task = tasks_mod.update(task.id, status="doing")
+        measure.record_start(task, agent, before, resumed)
+        replan()
+    return result
 
 
 def finish_task(
@@ -255,9 +255,7 @@ def finish_task(
     # Reopened by editing tasks.yaml, where nothing counts attempts for us.
     attempt = task.attempt + 1 if task.open and reported else task.attempt
     task = tasks_mod.update(task.id, status=status, notes=note, attempt=attempt)
-    starts = store.read_json(paths.state_dir() / STARTS_FILE, {}) or {}
-    start = starts.pop(task.id, None)
-    store.write_json(paths.state_dir() / STARTS_FILE, starts)
+    start = measure.pop_start(task.id)
     provider = provider or (start or {}).get("provider") or _assigned_provider(task.id)
     if not provider:
         return task
@@ -265,13 +263,7 @@ def finish_task(
     if provider not in cfg.providers:
         return task
     planned = task_cost(task, task.tier, provider, cfg.providers[provider], cfg, calibrated=False)
-    actual = None
-    if start and start.get("used") is not None:
-        snap = _budget_used(provider, collector.collect(cfg, only=[provider]))
-        if snap and snap[1] == start.get("window"):
-            delta = snap[0] - float(start["used"])
-            if delta > 0:
-                actual = delta
+    actual, sample = measure.measure(task, provider, start, cfg)
     store.append_ledger(
         store.LedgerEntry(
             task_id=task.id,
@@ -283,6 +275,7 @@ def finish_task(
             status="done" if status == "done" else status,
             planned_cost=planned,
             actual_cost=actual,
+            sample=sample,
             note=note,
         )
     )

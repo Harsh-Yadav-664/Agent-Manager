@@ -7,6 +7,7 @@ from datetime import datetime
 from rich.console import Console
 from rich.table import Table
 
+from agent_manager import store
 from agent_manager.models import Freshness, now
 from agent_manager.planner import Assignment, Plan, ProviderSummary, fmt_age
 
@@ -49,6 +50,12 @@ def _provider_line(s: ProviderSummary, at: datetime) -> str:
     )
 
 
+def cost_basis(a: Assignment) -> str:
+    if a.cost_samples >= store.MIN_SAMPLES:
+        return f"from {a.cost_samples} measured tasks"
+    return f"default guess, {a.cost_samples} of {store.MIN_SAMPLES} tasks measured"
+
+
 def _task_line(a: Assignment) -> str:
     mark = "" if a.confirmed else "UNCONFIRMED "
     if not a.ready:
@@ -61,7 +68,7 @@ def _task_line(a: Assignment) -> str:
         model += f" (`{a.model}`)"
     parts.append(f"\n  - Agent: {model}")
     if a.cost is not None:
-        parts.append(f", est. {a.cost * 100:.0f}% of window")
+        parts.append(f", est. {a.cost * 100:.0f}% of window ({cost_basis(a)})")
     if a.launch:
         parts.append(f"\n  - Start: `{a.launch}`")
     parts.append(f"\n  - Why: {a.reason}")

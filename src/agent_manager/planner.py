@@ -47,6 +47,7 @@ class Assignment(BaseModel):
     model: str | None = None
     launch: str | None = None
     cost: float | None = None  # fraction of the provider window; None when usage unknown
+    cost_samples: int = 0  # clean measurements so far; below store.MIN_SAMPLES cost is a default
     when: Literal["today", "this-window"]
     urgent: bool = False
     uses_reserve: bool = False
@@ -286,7 +287,7 @@ def task_cost(
     calibrated: bool = True,
 ) -> float:
     mult = config.costs.tier_multiplier.get(tier, 1.0)
-    calib = store.calibration_factor(provider, task.size) if calibrated else 1.0
+    calib = store.calibration(provider, task.size)[0] if calibrated else 1.0
     if cfg.kind == "api":
         usd = config.costs.api_usd.get(task.size, 2.0) * mult
         budget = cfg.monthly_budget_usd or 0
@@ -520,6 +521,7 @@ def make_plan(
             model=model,
             launch=cfg.launch.format(model=model) if cfg.launch and model else None,
             cost=cost if pool.known else None,
+            cost_samples=store.calibration(pool.provider, task.size)[1],
             when=when,
             urgent=urgent,
             uses_reserve=uses_reserve,

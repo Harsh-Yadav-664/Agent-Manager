@@ -167,6 +167,8 @@ def next(
         console.print("  [yellow]unconfirmed[/yellow]: check the agent's quota before you start")
     if a.launch:
         console.print(f"  start: {a.launch}")
+    if a.cost is not None:
+        print(f"  estimate: {a.cost * 100:.0f}% of the window ({render.cost_basis(a)})")
     console.print(f"  why: {a.reason}")
 
 
@@ -329,14 +331,16 @@ def open_agent(
     cfg = config_mod.load()
     if agent not in launcher.AGENTS:
         raise typer.BadParameter(f"one of {', '.join(launcher.AGENTS)}")
-    prompt, folder = None, None
     if task_id:
         task = tasks_mod.find(tasks_mod.load(), task_id)
         if task is None:
             raise typer.BadParameter(f"no task {task_id}")
-        prompt, folder, tier = task.title, cfg.project(task.project).repo, task.tier
+        tier = task.tier
     model = cfg.providers[agent].models.get(tier) if agent in cfg.providers else None
-    print(launcher.open_session(agent, model, prompt, folder).output)
+    if task_id:
+        print(service.open_task(task.id, agent, model).output)
+    else:
+        print(launcher.open_session(agent, model, None, None).output)
 
 
 # ------------------------------------------------------------------ tasks

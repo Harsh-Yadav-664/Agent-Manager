@@ -83,7 +83,7 @@ def test_measured_blocked_work_counts_as_spend_but_not_as_a_task_cost(task):
     ledger(task, "blocked", actual=0.03)
     ledger(task, "blocked", actual=0.03)
     assert spend() == pytest.approx(0.03)
-    assert store.calibration_factor("claude") == 1.0
+    assert store.calibration("claude") == (1.0, 0)
 
 
 def test_old_ledgers_with_duplicate_rows_are_counted_once(task):
@@ -93,7 +93,8 @@ def test_old_ledgers_with_duplicate_rows_are_counted_once(task):
     assert "attempt" not in old
     store.paths.ledger_file().write_text(old * 2, encoding="utf-8")
     assert spend() == pytest.approx(0.12)
-    assert store.calibration_factor("claude") == pytest.approx(2.0)
+    # Nobody checked what else ran during these, so they count as spend but teach nothing.
+    assert store.calibration("claude") == (1.0, 0)
 
 
 def test_first_attempts_leave_the_task_file_unchanged(task):

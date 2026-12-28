@@ -151,20 +151,20 @@ class Handler(BaseHTTPRequestHandler):
             # /api/open: interactive session, optionally for a task (opens in its repo)
             if agent is None:
                 return self._json({"error": "agent is required"}, 400)
-            folder, model = None, b.get("model") or None
-            if prompt and not b.get("task_id"):
+            model = b.get("model") or None
+            if b.get("task_id"):
+                with _lock:
+                    result = service.open_task(str(b["task_id"]), agent, model, prompt)
+                return self._json(launcher.as_dict(result))
+            if prompt:
                 approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
                 if not approved:
                     return self._decide(route)
                 model = route["model"]
-            if b.get("task_id"):
-                task = tasks_mod.find(tasks_mod.load(), str(b["task_id"]))
-                if task is None:
-                    return self._json({"error": "no such task"}, 404)
-                folder = service.project_folder(task.project)
-                prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
-            result = launcher.open_session(agent, model, prompt or None, folder)
+            result = launcher.open_session(agent, model, prompt or None, None)
             return self._json(launcher.as_dict(result))
+        except KeyError as exc:
+            return self._json({"error": str(exc)}, 404)
         except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
             return self._json({"error": str(exc)}, 400)
 

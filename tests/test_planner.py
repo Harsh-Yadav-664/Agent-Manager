@@ -158,10 +158,10 @@ def test_api_provider_budget_in_usd():
 
 def test_calibration_scales_costs():
     cfg = make_config(providers=("claude",))
-    for _ in range(3):
+    for n in range(store.MIN_SAMPLES):
         store.append_ledger(
             store.LedgerEntry(
-                task_id="x",
+                task_id=f"x{n}",
                 project="p",
                 provider="claude",
                 tier="mid",
@@ -169,6 +169,7 @@ def test_calibration_scales_costs():
                 status="done",
                 planned_cost=0.06,
                 actual_cost=0.12,
+                sample=store.CLEAN,
             )
         )
     plan = make_plan(
