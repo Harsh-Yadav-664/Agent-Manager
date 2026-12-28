@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import time
 from datetime import timedelta
 
 import pytest
@@ -59,6 +60,7 @@ def begin(project="app", **kw):
 
 def finish(t, status="done"):
     service.finish_task(t.id, status, provider="claude")
+    time.sleep(0.02)  # Windows' clock ticks every 16 ms; a task begun in the same tick overlaps
     e = store.read_ledger()[-1]
     return e.actual_cost, e.sample
 
