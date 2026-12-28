@@ -29,7 +29,7 @@ def _write_starts(starts: dict[str, Any]) -> None:
     store.write_json(paths.state_dir() / STARTS_FILE, starts)
 
 
-def snapshot(provider: str, cfg: Config) -> dict[str, Any] | None:
+def snapshot(provider: str, tier: str, cfg: Config) -> dict[str, Any] | None:
     """The agent's usage right now, or None if it can't be measured.."""
 
     def recent(usages: list) -> Any:
@@ -42,7 +42,8 @@ def snapshot(provider: str, cfg: Config) -> dict[str, Any] | None:
     if provider not in cfg.enabled_providers():
         return None
     u = recent(collector.collect(cfg, only=[provider]))
-    w = u.budget_window() if u else None
+    long = u.limits_for(cfg.providers[provider].models.get(tier)).long if u else []
+    w = long[0] if long else None
     if w is None:
         return None
     return {
@@ -113,7 +114,7 @@ def measure(
         return None, "no live reading at the start"
     if _overlapped(task, provider, began):
         return None, "other work ran on this agent"
-    end = snapshot(provider, cfg)
+    end = snapshot(provider, task.tier, cfg)
     if end is None:
         return None, "no live reading at the end"
     if not _same_window(start, end):

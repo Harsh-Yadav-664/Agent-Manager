@@ -289,9 +289,6 @@ def ask(
     print(f"   why: {route['reason']}")
     if not route.get("confirmed"):
         print("   unconfirmed: this agent's quota could not be verified")
-    if not route.get("installed"):
-        print(f"   {route['agent']} CLI is not installed on this machine")
-        raise typer.Exit(1)
     for line in route["warnings"]:
         print(f"   ! {line}")
     for x in route["affected"]:

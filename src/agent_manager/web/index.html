@@ -349,8 +349,7 @@ $("#tier").addEventListener("click", (e) => {
 async function route() {
   const prompt = $("#prompt").value.trim();
   const r = await api("/api/route", { prompt, tier, agent: $("#askAgent").value || null });
-  if (!r.ok) throw new Error("No agent has room: " + (r.reasons || []).join("; "));
-  if (!r.installed) throw new Error(`${r.name} CLI is not installed on this machine`);
+  if (!r.ok) throw new Error("No agent can take this: " + (r.reasons || []).join("; "));
   $("#route").innerHTML = `→ <b>${esc(r.name)}</b> ${esc(r.model || "")}${r.cost != null ? " · ~" + pct(r.cost) + " of its window" : ""}${r.confirmed ? "" : " · quota not confirmed"}`;
   $("#route").title = r.reason || "";
   return r;

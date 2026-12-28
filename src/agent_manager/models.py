@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import secrets
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Literal
@@ -96,6 +98,22 @@ class Window(BaseModel):
 ProviderKind = Literal["subscription", "api"]
 
 
+_NOT_A_FAMILY = {"weekly", "hour", "five", "limit", "model", "models", "and", "the"}
+
+
+def _words(text: str) -> set[str]:
+    return set(re.findall(r"[a-z]{3,}", text.lower())) - _NOT_A_FAMILY
+
+
+@dataclass(frozen=True)
+class Limits:
+    """The windows one model draws from."""
+
+    long: list[Window]  # what plans are made against; the provider-wide one first
+    short: Window | None  # the fullest 5-hour window that applies
+    certain: bool = True  # False: couldn't tell which one applies, so the fullest was assumed
+
+
 class ProviderUsage(BaseModel):
     provider: str
     kind: ProviderKind = "subscription"
@@ -133,6 +151,44 @@ class ProviderUsage(BaseModel):
     def short_window(self) -> Window | None:
         return self.window("5h") or self._most_used("5h:")
 
+    def _exact_model(self, model: str | None) -> Window | None:
+        def norm(text: str) -> str:  # "gemini-4-hydrogen-high" ~ "Gemini 4 Hydrogen (High)"
+            return re.sub(r"[^a-z0-9]", "", text.lower())
+
+        m = norm(model or "")
+        for w in self.windows:
+            if m and w.name.startswith("model:") and w.label:
+                label = norm(w.label)
+                if m in label or label in m:
+                    return w
+        return None
+
+    def limits_for(self, model: str | None) -> Limits:
+        """Every limit that applies to `model`: shared ones, and those of its own model group."""
+        family = _words(model or "")
+
+        def pick(shared: list[str], prefix: str) -> tuple[list[Window], bool]:
+            out = [w for n in shared if (w := self.window(n)) is not None]
+            scoped = [w for w in self.windows if w.name.startswith(prefix)]
+            out += [w for w in scoped if family & _words(w.name.removeprefix(prefix))]
+            if out or not scoped:
+                return out, True
+            return [max(scoped, key=lambda w: w.used)], False
+
+        long, long_ok = pick(["weekly", "monthly"], "weekly:")
+        short, short_ok = pick(["5h"], "5h:")
+        if not long:
+            # Per-model entries are short windows; they only bound the plan when nothing longer does.
+            exact = self._exact_model(model)
+            fallback = exact or self.budget_window()
+            long = [fallback] if fallback else []
+            long_ok = exact is not None or not any(
+                w.name.startswith("model:") for w in self.windows
+            )
+        return Limits(
+            long, max(short, key=lambda w: w.used) if short else None, long_ok and short_ok
+        )
+
     @property
     def known(self) -> bool:
         return self.quality != Quality.UNKNOWN and self.budget_window() is not None
@@ -145,10 +201,7 @@ class ProviderUsage(BaseModel):
     def freshness(self, at: datetime) -> Freshness:
         if not self.known:
             return Freshness.UNKNOWN
-        view = self.as_of(at)
-        if any(
-            w is not None and w.reset_inferred for w in (view.budget_window(), view.short_window())
-        ):
+        if any(w.reset_inferred for w in self.as_of(at).windows):
             return Freshness.RESET_UNVERIFIED
         age = at - self.fetched_at
         limit = MANUAL_FOR if self.quality == Quality.MANUAL else LIVE_FOR

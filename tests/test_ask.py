@@ -162,3 +162,19 @@ def test_cli_stops_when_the_plan_changes_during_the_question(machine, backlog, m
     monkeypatch.setattr("typer.confirm", confirm)
     out = CliRunner().invoke(app, ["ask", "question", "--run"])
     assert out.exit_code == 1 and "changed" in out.output and not machine
+
+
+def test_an_agent_that_is_not_installed_is_never_chosen(monkeypatch):
+    usage(claude=0.7, codex=0.0)
+    monkeypatch.setattr(launcher, "find_binary", lambda a: "x" if a == "claude" else None)
+    assert service.route_ask("question")["agent"] == "claude"
+    forced = service.route_ask("question", agent="codex")
+    assert not forced["ok"] and "not installed" in forced["reasons"][0]
+    monkeypatch.setattr(launcher, "find_binary", lambda a: None)
+    assert not service.route_ask("question")["ok"]
+
+
+def test_a_disabled_agent_is_not_an_option():
+    usage(claude=0.2, codex=0.0)
+    service.config_mod.load().providers["codex"].enabled = False
+    assert service.route_ask("question")["agent"] == "claude"

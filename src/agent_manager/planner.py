@@ -7,7 +7,6 @@ budget window (weekly quota for subscriptions, monthly USD cap for APIs).
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -183,9 +182,6 @@ class Pool:
     emergency: float  # the reserve, which urgent work may use on top of `plannable`
     days_left: float
     daily: float | None
-    hot: bool
-    retry_at: datetime | None = None
-    exhausted: bool = False
     allocated: float = 0.0
     today: float = 0.0
     today_count: int = 0
@@ -199,22 +195,6 @@ class Pool:
 
     def window_start(self) -> datetime | None:
         return self.window.started_at() if self.window else None
-
-
-def _model_window(usage: ProviderUsage, model: str | None) -> Window | None:
-    if not model:
-        return None
-
-    def norm(text: str) -> str:  # "gemini-4-hydrogen-high" ~ "Gemini 4 Hydrogen (High)"
-        return re.sub(r"[^a-z0-9]", "", text.lower())
-
-    m = norm(model)
-    for w in usage.windows:
-        if w.name.startswith("model:") and w.label:
-            lab = norm(w.label)
-            if m in lab or lab in m:
-                return w
-    return None
 
 
 def _hard_ceiling(cfg: ProviderConfig, config: Config) -> float:
@@ -231,21 +211,51 @@ def _make_pool(
     at: datetime,
 ) -> Pool:
     week = config.week
-    short = usage.short_window()
-    hot = bool(short and short.used * 100 >= week.short_window_hot_pct)
-    exhausted = bool(short and short.used >= EXHAUSTED)
-    retry_at = short.resets_at if short and exhausted else None
     if window is None or usage.quality == Quality.UNKNOWN:
-        return Pool(name, cfg, usage, None, None, 0.0, 7.0, None, hot, retry_at, exhausted)
+        return Pool(name, cfg, usage, None, None, 0.0, 7.0, None)
     left = window.time_left(at)
     days_left = max(left.total_seconds() / 86400 if left is not None else 7.0, 1 / 24)
     room = max(0.0, _hard_ceiling(cfg, config) - window.used)
     plannable = max(0.0, room - week.reserve_pct / 100)
     emergency = room - plannable
     daily = plannable / max(1, math.ceil(days_left)) if week.pacing else None
-    return Pool(
-        name, cfg, usage, window, plannable, emergency, days_left, daily, hot, retry_at, exhausted
-    )
+    return Pool(name, cfg, usage, window, plannable, emergency, days_left, daily)
+
+
+@dataclass
+class Route:
+    """One provider at one tier: every limit the model draws from. Work has to fit them all."""
+
+    pools: list[Pool]  # the provider-wide limit first; pools are shared between routes
+    short: Window | None
+    certain: bool
+    hot_pct: float
+
+    @property
+    def tightest(self) -> Pool:
+        return min(self.pools, key=lambda p: p.free() + p.emergency)
+
+    @property
+    def hot(self) -> bool:
+        return self.short is not None and self.short.used * 100 >= self.hot_pct
+
+    @property
+    def exhausted(self) -> bool:
+        return self.short is not None and self.short.used >= EXHAUSTED
+
+    @property
+    def retry_at(self) -> datetime | None:
+        return self.short.resets_at if self.short and self.exhausted else None
+
+    def fits(self, cost: float, with_reserve: bool = False) -> bool:
+        return all(
+            p.allocated + cost
+            <= (p.plannable or 0.0) + (p.emergency if with_reserve else 0.0) + EPSILON
+            for p in self.pools
+        )
+
+    def in_pace(self, cost: float) -> bool:
+        return all(p.daily is None or p.today + cost <= p.daily for p in self.pools)
 
 
 class _Pools:
@@ -255,24 +265,17 @@ class _Pools:
         self.at = at
         self._pools: dict[tuple[str, str], Pool] = {}
 
-    def get(self, provider: str, tier: str) -> Pool:
+    def route(self, provider: str, tier: str) -> Route:
         cfg = self.config.providers[provider]
         usage = self.usages.get(provider) or ProviderUsage(provider=provider, kind=cfg.kind)
-        # A shared weekly/monthly limit governs when there is one; per-model entries (Antigravity)
-        # are short windows and only bound the plan when nothing longer is known.
-        has_long = any(
-            w.name in ("weekly", "monthly") or w.name.startswith("weekly:") for w in usage.windows
-        )
-        window = (None if has_long else _model_window(usage, cfg.models.get(tier))) or (
-            usage.budget_window()
-        )
-        key = (provider, window.name if window else "unknown")
-        if key not in self._pools:
-            self._pools[key] = _make_pool(provider, cfg, usage, window, self.config, self.at)
-        return self._pools[key]
-
-    def all(self) -> list[Pool]:
-        return list(self._pools.values())
+        limits = usage.limits_for(cfg.models.get(tier))
+        pools = []
+        for window in limits.long or [None]:
+            key = (provider, window.name if window else "unknown")
+            if key not in self._pools:
+                self._pools[key] = _make_pool(provider, cfg, usage, window, self.config, self.at)
+            pools.append(self._pools[key])
+        return Route(pools, limits.short, limits.certain, self.config.week.short_window_hot_pct)
 
 
 # ------------------------------------------------------------------ helpers
@@ -359,10 +362,6 @@ def make_plan(
     pools = _Pools(config, by_name, at)
     planned_project_spend: dict[tuple[str, str], float] = {}
 
-    for name in config.enabled_providers():
-        for tier in ("high", "mid", "low"):
-            pools.get(name, tier)
-
     open_tasks: list[Task] = []
     for t in tasks:
         if t.status == "blocked":
@@ -378,14 +377,15 @@ def make_plan(
         eff = effective_priority(task, config)
         urgent = (urgency_class(task, at) <= 1 and eff <= 1) or eff == 0
         reasons: list[str] = []
-        best: tuple[float, Pool, float, bool] | None = None
+        best: tuple[float, Route, float, bool] | None = None
         candidates = _candidates(task, config)
         if not candidates:
             reasons.append("none of the task's agents are enabled")
         preferred = config.project(task.project).preferred_agents
         for prov in candidates:
             cfg = config.providers[prov]
-            pool = pools.get(prov, task.tier)
+            route = pools.route(prov, task.tier)
+            pool = route.tightest
             if _hard_ceiling(cfg, config) <= 0:
                 reasons.append(f"{prov}: its share of planned work is 0%")
                 continue
@@ -404,39 +404,40 @@ def make_plan(
                     continue
             if not pool.known:
                 score = UNKNOWN_SCORE * (1.5 if prov in preferred else 1.0)
-                score *= 0.001 if pool.exhausted else 1.0
+                score *= 0.001 if route.exhausted else 1.0
                 if best is None or score > best[0]:
-                    best = (score, pool, cost, False)
+                    best = (score, route, cost, False)
                 continue
             uses_reserve = False
-            if pool.allocated + cost > pool.plannable + EPSILON:
-                if urgent and pool.allocated + cost <= pool.plannable + pool.emergency + EPSILON:
+            if not route.fits(cost):
+                if urgent and route.fits(cost, with_reserve=True):
                     uses_reserve = True
                 else:
                     reasons.append(
                         f"{prov}: needs {cost * 100:.0f}%, only {max(0.0, pool.free()) * 100:.0f}%"
-                        " plannable before reset"
+                        f" plannable before {_which(pool, route)}reset"
                     )
                     continue
             free_after = pool.plannable - pool.allocated - cost
             score = max(free_after, 0.001) / max(pool.days_left, 0.25)
             if prov in preferred:
                 score *= 1.5
-            if pool.exhausted:
+            if route.exhausted:
                 score *= 0.001  # any agent that can start now is better
-            elif pool.hot:
+            elif route.hot:
                 score *= 0.5
             if uses_reserve:
                 score *= 0.1
             if best is None or score > best[0]:
-                best = (score, pool, cost, uses_reserve)
+                best = (score, route, cost, uses_reserve)
 
         if best is None:
             deadline = task.deadline_dt()
             resets = [
                 w.resets_at
                 for p in candidates
-                if (w := pools.get(p, task.tier).window) is not None and w.resets_at is not None
+                if (w := pools.route(p, task.tier).tightest.window) is not None
+                and w.resets_at is not None
             ]
             too_late = bool(deadline and resets and min(resets) >= deadline)
             at_risk = urgency_class(task, at) <= 1 or too_late
@@ -466,26 +467,28 @@ def make_plan(
                 )
             continue
 
-        _, pool, cost, uses_reserve = best
+        _, route, cost, uses_reserve = best
+        pool = route.tightest
         cfg = config.providers[pool.provider]
         model = cfg.models.get(task.tier)
         key = (task.project, pool.provider)
         planned_project_spend[key] = planned_project_spend.get(key, 0.0) + cost
+        paced = route.in_pace(cost)
         if pool.known:
-            pool.allocated += cost
+            for p in route.pools:
+                p.allocated += cost
 
         # Daily pacing: urgent / in-progress work is always today.
         if urgent or task.status == "doing":
             when = "today"
         elif pool.known:
-            when = (
-                "today" if pool.daily is None or pool.today + cost <= pool.daily else "this-window"
-            )
+            when = "today" if paced else "this-window"
         else:
             when = "today" if pool.today_count < UNKNOWN_DAILY_TASKS else "this-window"
         if when == "today":
-            pool.today += cost
-            pool.today_count += 1
+            for p in route.pools:
+                p.today += cost
+                p.today_count += 1
 
         reason_bits = []
         if urgency_class(task, at) == 0:
@@ -499,14 +502,17 @@ def make_plan(
             )
         else:
             reason_bits.append(f"{pool.provider} usage unknown: ordered by priority only")
-        if pool.exhausted:
-            until = f"until {_clock(pool.retry_at)}" if pool.retry_at else "for now"
+        if route.exhausted:
+            until = f"until {_clock(route.retry_at)}" if route.retry_at else "for now"
             reason_bits.append(f"5h window is used up {until}")
-        elif pool.hot:
+        elif route.hot:
             reason_bits.append("5h window is hot: start after it cools")
         confirmed = pool.usage.confirmed(at)
         if not confirmed and pool.known:
             reason_bits.append(f"quota not confirmed: {_doubt(pool.usage, at)}")
+
+        if not route.certain and pool.known:
+            reason_bits.append(f"can't tell which limit covers '{model}', so using the fullest one")
 
         a = Assignment(
             task_id=task.id,
@@ -526,8 +532,8 @@ def make_plan(
             urgent=urgent,
             uses_reserve=uses_reserve,
             confirmed=confirmed,
-            ready=not pool.exhausted,
-            retry_at=pool.retry_at,
+            ready=not route.exhausted,
+            retry_at=route.retry_at,
             reason=", ".join(reason_bits),
         )
         (plan.today if when == "today" else plan.this_window).append(a)
@@ -545,6 +551,13 @@ def make_plan(
     _window_alerts(plan, pools, config, at)
     _sort_alerts(plan)
     return plan
+
+
+def _which(pool: Pool, route: Route) -> str:
+    """Name the limit in the way when it isn't the provider-wide one."""
+    if pool is route.pools[0] or not pool.window:
+        return ""
+    return f"the {pool.window.label or pool.window.name} "
 
 
 def _due(task: Task, at: datetime) -> str:
@@ -612,10 +625,10 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
     for name in config.enabled_providers():
         cfg = config.providers[name]
         usage = pools.usages.get(name) or ProviderUsage(provider=name, kind=cfg.kind)
-        main = pools.get(name, "mid")
-        allocated = sum(p.allocated for p in pools.all() if p.provider == name)
+        route = pools.route(name, "mid")
+        main = route.pools[0]
         w = main.window
-        short = usage.short_window()
+        short = route.short
         pace = None
         if w is not None:
             el = w.elapsed_fraction(at)
@@ -645,7 +658,7 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
                 last_used=w.last_used if w else None,
                 remaining=w.remaining if w else None,
                 plannable=main.plannable,
-                allocated=allocated,
+                allocated=main.allocated,
                 resets_at=w.resets_at if w else None,
                 days_left=main.days_left if w else None,
                 short_used=short.used if short else None,

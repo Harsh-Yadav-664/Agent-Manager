@@ -213,7 +213,8 @@ def start_task(task_id: str, provider: str | None = None) -> Task:
     task = tasks_mod.update(task_id, status="doing")
     provider = provider or _assigned_provider(task.id)
     if provider:
-        measure.record_start(task, provider, measure.snapshot(provider, config_mod.load()), resumed)
+        before = measure.snapshot(provider, task.tier, config_mod.load())
+        measure.record_start(task, provider, before, resumed)
     return task
 
 
@@ -224,7 +225,9 @@ def open_task(task_id: str, agent: str, model: str | None, prompt: str | None = 
     task = tasks_mod.find(tasks_mod.load(), task_id)
     if task is None:
         raise KeyError(f"no task with id {task_id!r}")
-    before = measure.snapshot(agent, config_mod.load())  # first: the session spends straight away
+    before = measure.snapshot(
+        agent, task.tier, config_mod.load()
+    )  # first: the session spends straight away
     prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
     result = launcher.open_session(agent, model, prompt, project_folder(task.project))
     if result.ok:
@@ -325,8 +328,6 @@ def _ask_option(
     agents: list[str],
 ) -> dict[str, object]:
     """Where the planner puts the ask among `agents`, and what that does to the planned tasks."""
-    from agent_manager import launcher
-
     probe = probe.model_copy(update={"agents": agents})
     after = make_plan(cfg, usages, [*tasks, probe], before.generated_at)
     a = next((x for x in after.today + after.this_window if x.task_id == probe.id), None)
@@ -340,7 +341,8 @@ def _ask_option(
     if not a.ready:
         warnings.append(f"{a.provider_name} has no quota left in its 5-hour window")
     if any(x["worse"] for x in affected):
-        room = "" if spare is None else f", but only {_fmt_share(spare)} isn't already planned"
+        tight = spare is not None and spare < (a.cost or 0.0)
+        room = "" if not tight else f", but only {_fmt_share(spare)} isn't already planned"
         warnings.append(f"This takes about {_fmt_share(a.cost or 0.0)} of {a.provider_name}{room}")
     return {
         "ok": True,
@@ -353,7 +355,7 @@ def _ask_option(
         "reason": a.reason,
         "confirmed": a.confirmed,
         "ready": a.ready,
-        "installed": launcher.find_binary(a.provider) is not None,
+        "installed": True,  # only installed agents get here; kept for older clients
         "affected": affected,
         "warnings": warnings,
         "needs_confirmation": bool(warnings),
@@ -386,12 +388,17 @@ def route_ask(
         tier=tier,
     )
     before = make_plan(cfg, usages, tasks)
-    known = [a for a in launcher.AGENTS if a in cfg.enabled_providers()]
+    wanted = [agent] if agent else [a for a in launcher.AGENTS if a in cfg.enabled_providers()]
+    if not wanted:
+        return {"ok": False, "reasons": ["no agent is enabled"]}
+    # An ask needs the agent's CLI on this machine, however much quota it has.
+    left = [a for a in wanted if launcher.find_binary(a)]
+    if not left:
+        return {"ok": False, "reasons": [f"{a} CLI is not installed here" for a in wanted]}
 
     # The planner's favourite first, then its next choice without that one, and so on.
     options: list[dict[str, object]] = []
-    left = [agent] if agent else list(known)
-    refused: dict[str, object] = {"ok": False, "reasons": ["no agent is enabled"]}
+    refused: dict[str, object] = {}
     while left:
         option = _ask_option(cfg, usages, tasks, probe, before, left)
         if not option["ok"]:
@@ -410,9 +417,11 @@ def route_ask(
     best = min(options, key=harm)  # ties keep the planner's order
     if best["needs_confirmation"]:
         others = [
-            o if (o := _ask_option(cfg, usages, tasks, probe, before, [name]))["ok"] else None
-            for name in known
+            _ask_option(cfg, usages, tasks, probe, before, [name])
+            for name in launcher.AGENTS
             if name != best["agent"]
+            and name in cfg.enabled_providers()
+            and launcher.find_binary(name)
         ]
         best["alternatives"] = [
             {
@@ -423,7 +432,7 @@ def route_ask(
                 "needs_confirmation": o["needs_confirmation"],
             }
             for o in others
-            if o and o["installed"]
+            if o["ok"]
         ]
     decision = [prompt.strip(), best["agent"], best["model"], best["tier"], best["confirmed"]]
     decision += [best["warnings"] and best["affected"]]
