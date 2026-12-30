@@ -14,6 +14,7 @@ from agent_manager import (
     integrations,
     launcher,
     paths,
+    sessions,
     settings,
     store,
 )
@@ -146,6 +147,7 @@ def info() -> dict[str, Any]:
         "installed_app": bool(getattr(sys, "frozen", False)),
         "alerts": alerts_on(),
         "autostart": autostart(),
+        "watching": sessions.watching(),
         "data_folder": str(paths.home()),
         "backups": list(reversed(backup.names())),
         "agents": agents,

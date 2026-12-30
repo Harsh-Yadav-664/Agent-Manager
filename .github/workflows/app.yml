@@ -52,7 +52,7 @@ jobs:
           if ($p.ExitCode) { throw "update failed: $($p.ExitCode)" }
           & "$env:APP\agm.exe" version
           $code = $LASTEXITCODE
-          Get-Content check\update.log | Select-String "agm|Restart|clos|fail|error|_internal'|Delet" | Select-Object -First 60
+          Get-Content check\update.log | Select-String "Prepar|fail|error|exit code" | Select-Object -First 30
           "agm.exe says $code; MCP server ended: $($mcp.HasExited); app ended: $($gui.HasExited)"
           Get-ChildItem $env:APP | Format-Table Name, Length
           if ($code) { exit 1 }

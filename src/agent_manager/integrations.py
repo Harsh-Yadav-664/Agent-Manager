@@ -61,9 +61,18 @@ def _settings_path() -> Path:
     return claude_dir() / "settings.json"
 
 
+def read_claude_settings() -> dict:
+    """Claude Code's settings to change and write back, or an error if they can't be understood."""
+    path = _settings_path()
+    settings = store.read_json(path, None)
+    if settings is None and path.exists() and path.read_text(encoding="utf-8").strip():
+        raise ValueError(f"{path} isn't valid JSON, so it was left alone")
+    return settings if isinstance(settings, dict) else {}
+
+
 def install_claude_hook() -> str:
     settings_path = _settings_path()
-    settings = store.read_json(settings_path, {}) or {}
+    settings = read_claude_settings()
     current = settings.get("statusLine") or {}
     cmd = self_command("hook", "claude-statusline")
     ours = HOOK_MARK in str(current.get("command", ""))

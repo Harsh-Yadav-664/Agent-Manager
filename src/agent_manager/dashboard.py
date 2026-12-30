@@ -26,6 +26,7 @@ from agent_manager import (
     paths,
     review,
     service,
+    sessions,
     settings,
     store,
 )
@@ -86,6 +87,7 @@ def _state() -> dict[str, Any]:
         "plan": plan.model_dump(mode="json"),
         "tasks": [t.model_dump(mode="json") for t in tasks_mod.load()],
         "refreshing": reader.running,
+        "sessions": sessions.current(),
         "projects": sorted(config_mod.load().projects),
         "ready": appstate.onboarded(),
     }
@@ -143,6 +145,8 @@ def _app(b: dict[str, Any]) -> None:
         appstate.set_alerts(b["alerts"] is True)
     if "autostart" in b:
         appstate.set_autostart(b["autostart"] is True)
+    if "watching" in b:
+        sessions.watch(b["watching"] is True)
 
 
 def _setup(b: dict[str, Any]) -> None:
@@ -219,6 +223,7 @@ ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "/api/task/edit": _edit,
     "/api/task/delete": _delete,
     "/api/task/status": _status,
+    "/api/session/dismiss": lambda b: sessions.dismiss(str(b.get("id"))),
     "/api/settings": _settings,
     "/api/app": _app,
     "/api/setup": _setup,

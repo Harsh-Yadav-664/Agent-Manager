@@ -18,12 +18,14 @@ from importlib import resources
 from pathlib import Path
 from typing import IO, Any
 
-from agent_manager import alerts, appstate, dashboard, paths, service, store
-from agent_manager.models import Freshness
+from agent_manager import alerts, appstate, dashboard, paths, service, sessions, store
+from agent_manager import config as config_mod
+from agent_manager.models import Freshness, now
 from agent_manager.planner import Plan
 
 NAME = "Agent Manager"
-CHECK_EVERY = 15 * 60  # seconds between alert checks
+CHECK_EVERY = 15 * 60  # seconds between readings
+LISTEN_EVERY = 10  # seconds between looks at what sessions have reported
 WINDOWS = platform.system() == "Windows"
 # Microsoft's id for the WebView2 runtime, which draws the window on Windows.
 WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -94,6 +96,27 @@ def stop_running(wait: float = 10) -> bool:
         time.sleep(0.1)
     only.release()
     return True
+
+
+def end_other_copies() -> int:
+    """Before an update or uninstall: end what still runs from this installed folder, such as the
+    MCP server an agent started. Windows can't replace a program that is running.
+
+    The installer must not do this itself: it would send Ctrl+C to the whole console, and that
+    ends the agent too.
+    """
+    if not getattr(sys, "frozen", False):
+        return 0
+    import psutil
+
+    folder, ended = Path(sys.executable).resolve().parent, []
+    for p in psutil.process_iter():
+        with contextlib.suppress(psutil.Error, OSError):
+            if p.pid != os.getpid() and Path(p.exe()).resolve().parent == folder:
+                p.terminate()
+                ended.append(p)
+    psutil.wait_procs(ended, timeout=5)
+    return len(ended)
 
 
 # ------------------------------------------------------------------ what the tray says
@@ -217,10 +240,19 @@ class App:
                 self.tray.title = glance(service.load_plan())
 
     def _loop(self) -> None:
-        self.stopping.wait(20)  # let the window open first
-        while not self.stopping.is_set():
-            self._look()
-            self.stopping.wait(CHECK_EVERY)
+        due = time.monotonic() + 20  # let the window open first
+        while not self.stopping.wait(LISTEN_EVERY):
+            self._listen()
+            if time.monotonic() >= due:
+                self._look()
+                due = time.monotonic() + CHECK_EVERY
+
+    def _listen(self) -> None:
+        """Tell the user about a session that has been waiting for them."""
+        with contextlib.suppress(Exception):
+            quiet = config_mod.load().alerts.quiet_at(now().astimezone().time())
+            if appstate.flags().get("alerts") and not quiet and (lines := sessions.news()):
+                self.notify(NAME, "\n".join(lines[: alerts.MAX_LINES]))
 
     # -------------------------------------------------------------- life
     def quit(self) -> None:

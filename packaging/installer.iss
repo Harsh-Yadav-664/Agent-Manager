@@ -24,9 +24,8 @@ OutputBaseFilename=AgentManager-Setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
-; Agents keep agm.exe open while they talk to it. They start it again by themselves.
-CloseApplications=force
-RestartApplications=no
+; PrepareToInstall ends our own programs. Windows' way would send Ctrl+C to an agent's console.
+CloseApplications=no
 
 [Tasks]
 Name: desktopicon; Description: "Add a shortcut to the desktop"; Flags: unchecked
@@ -54,7 +53,7 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
-  { The open app hides instead of closing, so ask it to quit. }
+  { Ends the app and the copies that agents started. }
   if FileExists(ExpandConstant('{app}\agm.exe')) then
     Exec(ExpandConstant('{app}\agm.exe'), 'app --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';

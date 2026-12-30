@@ -377,3 +377,31 @@ def test_dashboard_server_is_local_only():
         assert httpd.server_address[0] == "127.0.0.1"
     finally:
         httpd.server_close()
+
+
+def test_an_update_ends_only_programs_from_its_own_folder(monkeypatch, tmp_path):
+    import psutil
+
+    ended = []
+
+    class Fake:
+        def __init__(self, pid, exe):
+            self.pid, self._exe = pid, exe
+
+        def exe(self):
+            if self._exe is None:
+                raise psutil.AccessDenied(self.pid)
+            return str(self._exe)
+
+        def terminate(self):
+            ended.append(self.pid)
+
+    app = tmp_path / "app"
+    app.mkdir()
+    running = [Fake(1, app / "agm.exe"), Fake(2, tmp_path / "claude.exe"), Fake(3, None)]
+    monkeypatch.setattr(psutil, "process_iter", lambda: running)
+    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: (procs, []))
+    monkeypatch.setattr(sys, "executable", str(app / "agm.exe"))
+    assert desktop.end_other_copies() == 0  # run from source: touches nothing
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert desktop.end_other_copies() == 1 and ended == [1]

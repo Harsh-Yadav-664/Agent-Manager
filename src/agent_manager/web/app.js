@@ -66,7 +66,7 @@ async function load(force) {
   clearTimeout(timer);
   try {
     const next = await api("/api/state");
-    const text = JSON.stringify([next.tasks, next.plan, next.refreshing]);
+    const text = JSON.stringify([next.tasks, next.plan, next.refreshing, next.sessions]);
     const changed = text !== last;
     last = text; state = next; state.error = null;
     if (force || changed) draw();
@@ -74,7 +74,7 @@ async function load(force) {
     state = { ...(state || { tasks: [], projects: [], ready: true }), plan: null, error: e.message }; last = "";
     draw();
   }
-  timer = setTimeout(() => document.hidden || load(), state.refreshing ? 1500 : 60000);
+  timer = setTimeout(() => document.hidden || load(), state.refreshing ? 1500 : state.sessions?.length ? 10000 : 60000);
 }
 async function loadApp() { app = await api("/api/app"); }
 async function change(path, body, said) {
@@ -151,6 +151,13 @@ function verdict() {
   if (wait) return [`${wait} task${wait > 1 ? "s have" : " has"} to wait for a reset`, `No deadline is at risk. The other ${open.length - wait} fit.`];
   return ["Everything you've planned fits", open.some((t) => t.deadline) ? "There is enough quota for every deadline." : "Add due dates and the plan will protect the quota they need."];
 }
+function sessionRow(s) {
+  const said = { asking: s.what, stopped: s.what, finished: s.took >= 60 ? `Finished after ${span(s.took * 1000)}` : "Finished its turn", working: "Working", open: "Open, nothing asked yet" }[s.state];
+  const task = s.task_id && find(s.task_id);
+  return h`<li class="task"><h3>Claude in ${s.place}</h3><p>${h`<span class="tag ${{ asking: "warn", stopped: "bad", working: "on" }[s.state] || ""}">${said}</span>`}${[ago(s.at), task && task.title].filter(Boolean).join(" · ")}</p>${s.detail && h`<div><p>${s.detail}</p></div>`}
+    <div class="acts">${s.state === "stopped" && task && h`<button class="main" data-do="elsewhere" data-id="${task.id}">Continue in another agent</button>`}${["asking", "stopped", "finished"].includes(s.state) && h`<button data-do="dismiss" data-id="${s.id}">Dismiss</button>`}</div></li>`;
+}
+const needsYou = () => (state.sessions || []).filter((s) => s.state === "asking" || s.state === "stopped");
 const head = (title, text, right) => h`<header class="head"><div><h1>${title}</h1>${text && h`<p>${text}</p>`}</div>${right && h`<div class="line">${right}</div>`}</header>`;
 const newTask = h`<button class="main" data-do="new">Add task</button>`;
 
@@ -166,6 +173,7 @@ const screens = {
         <div style="flex:none"><button data-do="refresh" ${state.refreshing ? new Html("disabled") : ""}>${state.refreshing ? "Reading…" : "Read quota again"}</button></div></div>
       ${plan.providers.length ? h`<ul class="weeks">${plan.providers.map(week)}</ul><div class="key"><span>Used</span><span class="p">Planned</span><span class="f">Free</span><span class="k">Kept free</span></div>` : h`<p style="margin-top:20px">No agent is turned on. <a href="#agents">Choose your agents</a></p>`}</div></div>
       <div class="page">
+      ${state.sessions?.length > 0 && h`<section><h2>${needsYou().length ? "Waiting for you" : "Open sessions"}</h2><ul class="rows">${state.sessions.map(sessionRow)}</ul></section>`}
       ${doing.length > 0 && h`<section><h2>In progress</h2><ul class="rows">${doing.map((t) => taskRow(t))}</ul></section>`}
       <section><div class="head" style="margin-bottom:12px"><h2>${ready ? "Start with this" : "Today"}</h2>${newTask}</div>
         ${ready && h`<ul>${taskRow(ready, true)}</ul>`}
@@ -248,6 +256,7 @@ const screens = {
     return h`<div class="page">${head("Settings")}
       <section><h2>Your quota</h2><div class="rows">${num("reserve_pct", "Keep free for surprises", "Only urgent work may use it.")}${num("excluded_pct", "Never plan", "For everyday chat and experiments.")}${onOff("week", "pacing", w.pacing, "Spread work over the week", "So Monday doesn't use up what Friday needs.")}</div></section>
       <section><h2>Alerts</h2><div class="rows">${onOff("app", "alerts", app.alerts, "Tell me when it matters", `An agent hits its limit or is back, or a deadline is in trouble.${app.desktop ? " Works while Agent Manager is in the tray." : ""}`)}
+        ${onOff("app", "watching", app.watching, "Watch Claude Code sessions", "Shows on Today when one asks for permission, stops at its limit or finishes. Adds a background hook to Claude Code's settings. Your prompts and its answers are never stored.")}
         <div class="setting stack"><div><h3>Quiet hours</h3><p>Nothing pops up between these times.</p></div><span class="unit"><input type="time" style="width:130px" value="${q.quiet_from.slice(0, 5)}" aria-label="Quiet from" data-change="alerts" data-key="quiet_from">to<input type="time" style="width:130px" value="${q.quiet_to.slice(0, 5)}" aria-label="Quiet until" data-change="alerts" data-key="quiet_to"></span></div>
         ${app.windows && app.desktop && onOff("app", "autostart", app.autostart, "Start with Windows", "Opens quietly in the tray when you sign in.")}</div></section>
       <section><h2>Your data</h2><div class="rows"><div class="setting"><div><h3>Everything stays on this computer</h3><p>${app.data_folder}</p></div><button data-do="copyText" data-text="${app.data_folder}">Copy path</button></div>
@@ -273,6 +282,7 @@ function welcome() {
     () => h`<h1>Want a nudge when it matters?</h1><p>You can change all of this later in Settings.</p>
       <div class="card">${(app.desktop || app.windows) && h`<label class="switch"><input type="checkbox" id="wantAlerts" checked><span><b>Alerts</b><br><span class="dim small">When an agent hits its limit or is back, or a deadline is in trouble</span></span></label>`}
         ${app.desktop && app.windows && h`<label class="switch"><input type="checkbox" id="wantStart" checked><span><b>Start with Windows</b><br><span class="dim small">Opens quietly in the tray</span></span></label>`}
+        ${app.agents.some((a) => a.agent === "claude" && a.installed) && setupAgents.claude && !app.watching && h`<label class="switch"><input type="checkbox" id="wantWatch"><span><b>Watch Claude Code sessions</b><br><span class="dim small">See when one needs your permission, hits its limit or finishes. Adds a background hook to Claude Code</span></span></label>`}
         ${app.agents.filter((a) => a.can_connect && a.installed && !a.connected && setupAgents[a.agent]).map((a) => h`<label class="switch"><input type="checkbox" data-connect="${a.agent}"><span><b>Let ${a.name.replace(/ \(.*/, "")} read the plan</b><br><span class="dim small">Adds Agent Manager to its tools, so it can pick up and report tasks</span></span></label>`)}
         <footer><span></span><button class="main" data-do="finish">See my plan</button></footer></div>`,
   ];
@@ -293,7 +303,7 @@ function draw() {
   waiting = false;
   document.body.classList.toggle("setup", setup > 0);
   if (setup) { view.innerHTML = welcome(); return; }
-  const urgent = state.plan?.alerts.filter((a) => a.level === "critical").length;
+  const urgent = (state.plan?.alerts.filter((a) => a.level === "critical").length || 0) + needsYou().length;
   $("#nav").innerHTML = h`<div class="brand"><img src="/icon.svg" alt="">Agent Manager</div>${Object.keys(screens).map((s) => h`<a href="#${s}" class="${s === "more" ? "more" : ["projects", "review", "settings"].includes(s) ? "wide" : ""}" ${s === on || (s === "more" && ["projects", "review", "settings"].includes(on)) ? new Html('aria-current="page"') : ""}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${ICONS[s]}"/></svg>${LABELS[s]}${s === "today" && urgent > 0 && h`<b aria-label="${urgent} urgent">${urgent}</b>`}</a>`)}<div class="foot">${state.plan ? `Plan from ${ago(state.plan.generated_at)}` : ""}</div>`;
   if (state.error && !["settings"].includes(on)) { view.innerHTML = h`<div class="page">${head("The plan can't be read")}<div class="empty"><p>${state.error}</p><p>Your files are untouched. If you edited one by hand, fix that line, or go back to a backup in Settings.</p><button data-do="retry">Try again</button></div></div>`; return; }
   if (NEEDS_APP.has(on) && !app) { view.innerHTML = h`<p class="loading">Loading…</p>`; return; }
@@ -393,6 +403,7 @@ const actions = {
     await navigator.clipboard?.writeText(brief).catch(() => {});  // for an agent that can't be handed a first message
     await launch({ agent: r.agent, task_id: d.id, model: r.model, prompt: brief, take_over: true });
   },
+  dismiss: (d) => change("/api/session/dismiss", { id: d.id }),
   launch: (d) => launch({ agent: d.agent }),
   tab: (d) => { tab = d.to; draw(); },
   tier: (d) => { ask.tier = d.to; draw(); },
@@ -427,7 +438,7 @@ const actions = {
   async step1() { await api("/api/settings", { providers: Object.fromEntries(AGENTS.map((a) => [a, { enabled: Boolean(setupAgents[a]) }])) }); await api("/api/read", {}); setup = 2; draw(); },
   skip() { setup = 3; draw(); },
   async finish() {
-    const wanted = { alerts: $("#wantAlerts")?.checked, autostart: $("#wantStart")?.checked }, agents = [...document.querySelectorAll("[data-connect]:checked")].map((x) => x.dataset.connect);
+    const wanted = { alerts: $("#wantAlerts")?.checked, autostart: $("#wantStart")?.checked, watching: $("#wantWatch")?.checked }, agents = [...document.querySelectorAll("[data-connect]:checked")].map((x) => x.dataset.connect);
     await api("/api/setup", {});
     const failed = [];
     for (const [k, v] of Object.entries(wanted)) if (v) await api("/api/app", { [k]: true }).catch((e) => failed.push(e.message));

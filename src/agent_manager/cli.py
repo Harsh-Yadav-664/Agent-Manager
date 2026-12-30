@@ -326,13 +326,18 @@ def desktop_app(
     smoke_test: Path | None = typer.Option(None, "--smoke-test", hidden=True),
 ) -> None:
     """Open the desktop app: its own window and a tray icon."""
-    from agent_manager import appstate, desktop
+    from agent_manager import appstate, desktop, sessions
 
     paths.ensure_home()
     if stop or uninstall:
         desktop.stop_running()
+        desktop.end_other_copies()
     if uninstall:
-        for what in [*integrations.forget_this_copy(), *appstate.forget_this_copy()]:
+        for what in [
+            *integrations.forget_this_copy(),
+            *sessions.forget_this_copy(),
+            *appstate.forget_this_copy(),
+        ]:
             print(f"removed: {what}")
     if not (stop or uninstall):
         raise typer.Exit(desktop.run(hidden, smoke_test))
@@ -647,6 +652,19 @@ def hook_claude_statusline() -> None:
         bits.append(f"{'next' if nxt.confirmed else 'next (unconfirmed)'}: {nxt.title[:40]}")
     model = (payload.get("model") or {}).get("display_name")
     print(" · ".join(([model] if model else []) + bits))
+
+
+@hook_app.command("claude-event", hidden=True)
+def hook_claude_event() -> None:
+    """Claude Code runs this when a session starts, asks, stops or ends. Always succeeds."""
+    from agent_manager import sessions
+
+    try:
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+        if isinstance(event, dict):
+            sessions.record(event)
+    except (OSError, ValueError):
+        pass
 
 
 @hook_app.command("install")
