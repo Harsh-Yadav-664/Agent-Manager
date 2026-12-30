@@ -50,9 +50,9 @@ jobs:
           if ($mcp.HasExited -or $gui.HasExited) { throw "they were not running" }
           $p = Start-Process "dist\AgentManager-Setup.exe" "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$env:APP", "/LOG=check\update.log" -Wait -PassThru
           if ($p.ExitCode) {
-            Get-Process | Where-Object { $_.Path -like "$env:APP*" } | Format-Table Id, Path
+            Get-Process | Where-Object { $_.Path -like "$env:APP*" } | Format-Table Id, Path | Out-Host
             "MCP server was $($mcp.Id), app was $($gui.Id)"
-            Get-Content check\update.log | Select-String "old version|Dest filename.*exe|in use|Setup version|command line|Compatib|user"
+            Get-Content check\update.log | Select-Object -First 45 | Out-Host
             throw "update failed: $($p.ExitCode)"
           }
           & "$env:APP\agm.exe" version
