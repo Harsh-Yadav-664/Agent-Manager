@@ -338,6 +338,10 @@ def test_closing_hides_only_when_there_is_a_tray(monkeypatch):
     assert app._closing() is True  # quitting from the tray really closes it
     app = desktop.App()
     assert app._closing() is True and app.stopping.is_set()
+    app = desktop.App()
+    app.tray = object()
+    monkeypatch.setattr(desktop, "_signing_out", lambda: True)
+    assert app._closing() is True  # never holds up a shutdown
 
 
 def test_tray_text_and_alert_text(readings):

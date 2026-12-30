@@ -160,6 +160,15 @@ def has_webview2() -> bool:
     return False
 
 
+def _signing_out() -> bool:
+    """Windows is shutting down or signing out: a window that refuses to close would block it."""
+    if not WINDOWS:
+        return False
+    import ctypes
+
+    return bool(ctypes.windll.user32.GetSystemMetrics(0x2000))  # SM_SHUTTINGDOWN
+
+
 class App:
     def __init__(self, hidden: bool = False) -> None:
         self.hidden = hidden
@@ -188,7 +197,7 @@ class App:
 
     def _closing(self) -> bool:
         """The X hides the window when there is a tray icon to bring it back with."""
-        if self.stopping.is_set() or self.tray is None:
+        if self.stopping.is_set() or self.tray is None or _signing_out():
             self.stopping.set()
             return True
         # Not from inside the window's own event: that would wait for itself.
