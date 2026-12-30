@@ -132,7 +132,7 @@ function week(p) {
   return h`<li class="week"><span class="name">${p.name.replace(/ \(.*/, "")}</span>
     <div class="bar ${known ? "" : "none"} ${used >= .995 ? "full" : ""}" role="img" aria-label="${known ? says : "No reading"}" title="${known ? says : ""}">${known && h`<i class="used" style="width:${used * 100}%"></i><i class="plan" style="width:${plan * 100}%"></i><i class="keep" style="width:${keep * 100}%"></i>`}</div>
     <span class="left"><b>${known ? pct(left) : "?"}</b> left</span>
-    <span class="sub">${[p.resets_at && known && `Resets ${clock(p.resets_at)}, in ${until(p.resets_at)}`, sub].filter(Boolean).join(" · ")}</span></li>`;
+    <span class="sub">${[p.resets_at && known && `Resets ${clock(p.resets_at)}, in ${until(p.resets_at)}`, sub].filter(Boolean).join(" · ")}${p.freshness !== "current" && !state.refreshing && h` <a href="#agents">What to do</a>`}</span></li>`;
 }
 function verdict() {
   const { plan, tasks } = state, open = tasks.filter((t) => t.status === "todo" || t.status === "doing");
@@ -141,6 +141,11 @@ function verdict() {
   if (!open.length) return ["Nothing to do yet", "Add what you need to finish and when it's due. The plan then keeps enough quota free for it."];
   const live = plan.providers.some((p) => p.freshness === "current" && p.quality !== "unknown");
   if (!live) return state.refreshing ? ["Reading your agents…", "This takes a few seconds."] : ["Your quota can't be confirmed right now", "The plan below goes by priority. Check the Agents screen to see what's wrong."];
+  const loose = [...plan.today, ...plan.this_window].filter((a) => !a.confirmed);
+  if (loose.length) {
+    const who = [...new Set(loose.map((a) => nameOf(a.provider)))].join(" and ");
+    return [`${loose.length} task${loose.length > 1 ? "s" : ""} can't be confirmed`, `${loose.length > 1 ? "They're" : "It's"} planned on ${who}, whose quota can't be read right now. ${wait ? `${wait} more must wait for a reset.` : "The rest fits."}`];
+  }
   if (wait) return [`${wait} task${wait > 1 ? "s have" : " has"} to wait for a reset`, `No deadline is at risk. The other ${open.length - wait} fit.`];
   return ["Everything you've planned fits", open.some((t) => t.deadline) ? "There is enough quota for every deadline." : "Add due dates and the plan will protect the quota they need."];
 }
@@ -154,7 +159,7 @@ const screens = {
     const list = plan.today.map((a) => byId.get(a.task_id)).filter(Boolean);
     const doing = list.filter((t) => t.status === "doing"), rest = list.filter((t) => t.status !== "doing");
     const ready = rest.find((t) => placed().get(t.id).ready), others = rest.filter((t) => t !== ready);
-    const notes = plan.alerts.filter((a) => a.kind !== "agent-missing" && !(state.refreshing && /^usage-/.test(a.kind))).slice(0, 6);
+    const notes = plan.alerts.filter((a) => !/^(usage-|agent-missing)/.test(a.kind)).slice(0, 6);
     return h`<div class="band"><div class="page"><div class="lead"><div><h1>${title}</h1><p>${text}</p></div>
         <div style="flex:none"><button data-do="refresh" ${state.refreshing ? new Html("disabled") : ""}>${state.refreshing ? "Reading…" : "Read quota again"}</button></div></div>
       ${plan.providers.length ? h`<ul class="weeks">${plan.providers.map(week)}</ul><div class="key"><span>Used</span><span class="p">Planned</span><span class="f">Free</span><span class="k">Kept free</span></div>` : h`<p style="margin-top:20px">No agent is turned on. <a href="#agents">Choose your agents</a></p>`}</div></div>
@@ -164,7 +169,7 @@ const screens = {
         ${ready && h`<ul>${taskRow(ready, true)}</ul>`}
         ${others.length > 0 && h`<ul class="rows">${others.map((t) => taskRow(t))}</ul>`}
         ${!rest.length && h`<div class="empty"><h3>${doing.length ? "Nothing else for today" : tasks.length ? "Nothing planned for today" : "What do you need to finish?"}</h3><p>${plan.this_window.length ? `${plan.this_window.length} more planned for later this week. They wait so your quota lasts.` : "Add a task with a due date. You'll see which agent should do it, and whether it fits."}</p>${plan.this_window.length > 0 && h`<a class="button" href="#tasks">See all tasks</a>`}</div>`}</section>
-      ${notes.length > 0 && h`<section><h2>Worth knowing</h2>${notes.map((a) => h`<div class="notice"><p>${a.level === "critical" && h`<span class="tag bad">Urgent</span>`}${a.message}</p></div>`)}</section>`}</div>`;
+      ${notes.length > 0 && h`<section><h2>Worth knowing</h2>${notes.map((a) => h`<div class="notice"><p>${a.level === "critical" && h`<span class="tag bad">Urgent</span>`}${a.message.replace(/ If the session has ended.*/, "")}</p>${a.kind === "long-running" && h`<button data-do="release" data-id="${a.task_id}">Nobody is working on it</button>`}</div>`)}</section>`}</div>`;
   },
   tasks() {
     const p = placed(), d = deferred(), rank = new Map([...p.keys(), ...d.keys()].map((id, i) => [id, i]));
@@ -200,11 +205,11 @@ const screens = {
     const by = new Map((state.plan?.providers || []).map((p) => [p.provider, p]));
     const card = (a) => {
       const p = by.get(a.agent), c = app.config.providers[a.agent], known = p && p.used != null;
-      const row = (w) => h`<div class="share" style="grid-template-columns:minmax(90px,170px) minmax(0,1fr) 128px"><span>${w.name === "weekly" ? "This week" : w.name === "5h" ? "5 hours" : w.name === "monthly" ? "This month" : w.label}</span><div class="plainbar ${w.used >= .995 ? "full" : w.used >= .85 ? "hot" : ""}"><i style="width:${Math.min(1, w.used) * 100}%"></i></div><span class="dim">${pct(1 - Math.min(1, w.used))} left</span></div>`;
+      const row = (w) => h`<div class="share windows"><span>${w.name === "weekly" ? "This week" : w.name === "5h" ? "5 hours" : w.name === "monthly" ? "This month" : w.label}</span><div class="plainbar ${w.used >= .995 ? "full" : w.used >= .85 ? "hot" : ""}"><i style="width:${Math.min(1, w.used) * 100}%"></i></div><span class="dim">${pct(1 - Math.min(1, w.used))} left</span></div>`;
       return h`<div class="box"><div class="top"><div><h2>${a.name}</h2><p class="dim small">${!a.enabled ? "Off: gets no tasks" : state.refreshing && p?.freshness !== "current" ? "Reading…" : known ? [{ exact: "Read from " + a.name.replace(/ \(.*/, "") + " itself", estimated: "Estimated from local logs", manual: "Entered by you" }[p.quality], p.fetched_at && ago(p.fetched_at), p.resets_at && "resets " + clock(p.resets_at)].filter(Boolean).join(" · ") : a.kind === "api" ? "No spend reading yet" : a.installed ? "Installed, but no reading yet" : "Not found on this computer"}</p></div>
           <label class="switch"><span class="sr">Use</span><input type="checkbox" aria-label="Use ${a.name}" ${a.enabled ? new Html("checked") : ""} data-change="provider" data-name="${a.agent}" data-key="enabled"></label></div>
-        ${a.enabled && h`${known && h`<div style="display:grid;gap:9px">${p.windows.map(row)}</div>`}
-          ${a.problems.length > 0 && !known && h`<details><summary>Why there's no reading</summary><pre class="copy">${a.problems.join("\n")}</pre></details>`}
+        ${a.enabled && h`${a.fix && !state.refreshing && h`<p class="warn">${a.fix}</p>`}${known && h`<div style="display:grid;gap:9px">${p.windows.map(row)}</div>`}
+          ${a.problems.length > 0 && !known && h`<details><summary>Details</summary><pre class="copy">${a.problems.join("\n")}</pre></details>`}
           <div class="line">${a.installed && h`<button data-do="launch" data-agent="${a.agent}">Open</button>`}${a.can_connect && a.installed && (a.connected ? h`<span class="tag on">Reads your plan</span>` : h`<button data-do="connect" data-agent="${a.agent}">Let it read the plan</button>`)}<button class="quiet" data-do="manual" data-agent="${a.agent}">Enter usage by hand</button>${a.manual && h`<button class="quiet" data-do="unmanual" data-agent="${a.agent}">Clear what I entered</button>`}</div>
           <details><summary>Limits and models</summary><div class="pair"><label class="f">Most the plan may use<span class="unit"><input type="number" min="0" max="100" value="${c.share_pct}" data-change="provider" data-name="${a.agent}" data-key="share_pct">%</span></label>
             ${a.kind === "api" && h`<label class="f">Monthly budget<span class="unit">$<input type="number" min="0" value="${c.monthly_budget_usd ?? ""}" data-change="provider" data-name="${a.agent}" data-key="monthly_budget_usd"></span></label>`}
@@ -241,7 +246,7 @@ const screens = {
     return h`<div class="page">${head("Settings")}
       <section><h2>Your quota</h2><div class="rows">${num("reserve_pct", "Keep free for surprises", "Only urgent work may use it.")}${num("excluded_pct", "Never plan", "For everyday chat and experiments.")}${onOff("week", "pacing", w.pacing, "Spread work over the week", "So Monday doesn't use up what Friday needs.")}</div></section>
       <section><h2>Alerts</h2><div class="rows">${onOff("app", "alerts", app.alerts, "Tell me when it matters", `An agent hits its limit or is back, or a deadline is in trouble.${app.desktop ? " Works while Agent Manager is in the tray." : ""}`)}
-        <div class="setting"><div><h3>Quiet hours</h3><p>Nothing pops up between these times.</p></div><span class="unit"><input type="time" style="width:130px" value="${q.quiet_from.slice(0, 5)}" aria-label="Quiet from" data-change="alerts" data-key="quiet_from">to<input type="time" style="width:130px" value="${q.quiet_to.slice(0, 5)}" aria-label="Quiet until" data-change="alerts" data-key="quiet_to"></span></div>
+        <div class="setting stack"><div><h3>Quiet hours</h3><p>Nothing pops up between these times.</p></div><span class="unit"><input type="time" style="width:130px" value="${q.quiet_from.slice(0, 5)}" aria-label="Quiet from" data-change="alerts" data-key="quiet_from">to<input type="time" style="width:130px" value="${q.quiet_to.slice(0, 5)}" aria-label="Quiet until" data-change="alerts" data-key="quiet_to"></span></div>
         ${app.windows && app.desktop && onOff("app", "autostart", app.autostart, "Start with Windows", "Opens quietly in the tray when you sign in.")}</div></section>
       <section><h2>Your data</h2><div class="rows"><div class="setting"><div><h3>Everything stays on this computer</h3><p>${app.data_folder}</p></div><button data-do="copyText" data-text="${app.data_folder}">Copy path</button></div>
         <div class="setting"><div><h3>Backups</h3><p>Made by itself before the first change each day. The last 14 are kept.</p></div><button data-do="backup">Back up now</button></div></div>
@@ -273,7 +278,7 @@ function welcome() {
 }
 
 // ------------------------------------------------------------------ drawing
-const ICONS = { today: "M4 6h16M4 12h10M4 18h13", tasks: "M4 6l1.5 1.5L8 5M11 6h9M4 12l1.5 1.5L8 11M11 12h9M4 18l1.5 1.5L8 17M11 18h9", projects: "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", agents: "M12 13l4-4M4.5 18a9 9 0 1 1 15 0", ask: "M4 5h16v11H9l-5 4z", review: "M5 20V11M12 20V4M19 20v-6", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", more: "M5 12h.01M12 12h.01M19 12h.01" };
+const ICONS = { today: "M4 6h16M4 12h10M4 18h13", tasks: "M4 6l1.5 1.5L8 5M11 6h9M4 12l1.5 1.5L8 11M11 12h9M4 18l1.5 1.5L8 17M11 18h9", projects: "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z", agents: "M12 13l4-4M4.5 18a9 9 0 1 1 15 0", ask: "M4 5h16v11H9l-5 4z", review: "M5 20V11M12 20V4M19 20v-6", settings: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", more: "M5 12h.5M11.8 12h.5M18.5 12h.5" };
 const LABELS = { today: "Today", tasks: "Tasks", projects: "Projects", agents: "Agents", ask: "Ask", review: "Review", settings: "Settings", more: "More" };
 const NEEDS_APP = new Set(["projects", "agents", "settings"]);
 const current = () => { const s = location.hash.slice(1); return s in screens ? s : "today"; };
@@ -450,7 +455,7 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("change", (e) => {
   const el = e.target, kind = el.dataset?.change; if (!kind) return;
-  if (!el.checkValidity()) return toast(el.validationMessage);
+  if (!el.checkValidity()) { toast(el.validationMessage); el.blur(); return draw(); }
   const v = el.type === "checkbox" ? el.checked : el.type === "number" ? (el.value === "" ? null : Number(el.value)) : el.value;
   el.blur(); changes[kind](el.dataset, v, el);
 });

@@ -23,6 +23,7 @@ from agent_manager import (
     backup,
     collector,
     integrations,
+    launcher,
     paths,
     render,
     service,
@@ -31,6 +32,7 @@ from agent_manager import (
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task, now
+from agent_manager.providers.help import fix
 
 app = typer.Typer(
     help="Plan your AI agents' quota around deadlines and priorities.",
@@ -341,22 +343,15 @@ def doctor() -> None:
         label = render.data_label(u.quality.value, u.freshness(now()).value, u.fetched_at)
         t.add_row(u.provider, label, u.source, notes)
     console.print(t)
-    hints = {
-        "claude": "Run `agm hook install claude`, then use Claude Code once; or "
-        "`agm usage set claude --weekly 40 --resets 'sat 18:00'`.",
-        "codex": "Install the Codex CLI and sign in, or run one Codex session.",
-        "antigravity": "Open Antigravity (the local language server must be running), or "
-        "`agm usage set antigravity --weekly 30 --resets '3d'`.",
-        "anthropic-api": "Set ANTHROPIC_ADMIN_KEY (org Admin key) or `agm usage set anthropic-api --spent 12`.",
-        "openai-api": "Set OPENAI_ADMIN_KEY or `agm usage set openai-api --spent 12`.",
-    }
     health = integrations.schedule_health()
     color = {"ok": "green", "unknown": "dim"}.get(health.state, "yellow")
     console.print(f"[{color}]schedule[/{color}]: ", end="")
     print(health.message + ("" if health.state == "ok" else " See `agm schedule status`."))
     for u in usages:
-        if u.quality.value in ("unknown", "estimated") and u.provider in hints:
-            console.print(f"[yellow]{u.provider}[/yellow]: {hints[u.provider]}")
+        here = u.provider in launcher.AGENTS and launcher.find_binary(u.provider) is not None
+        if not u.confirmed(now()) and (step := fix(u.provider, u.errors, here)):
+            console.print(f"[yellow]{u.provider}[/yellow]: {step}")
+            console.print(f"  By hand: agm usage set {u.provider} --help", style="dim")
 
 
 @app.command()
@@ -369,8 +364,6 @@ def ask(
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask, even if planned work moves."),
 ) -> None:
     """Route a one-off prompt to the agent with the most room, and optionally run it."""
-    from agent_manager import launcher
-
     route = service.route_ask(prompt, tier=tier, agent=agent)
     if not route.get("ok"):
         console.print("[red]No agent available:[/red] " + "; ".join(route.get("reasons", [])))
@@ -420,8 +413,6 @@ def open_agent(
     take_over: bool = typer.Option(False, "--take-over", help=TAKE_OVER),
 ) -> None:
     """Open an agent in a new terminal window (Windows), optionally on a task."""
-    from agent_manager import launcher
-
     cfg = config_mod.load()
     if agent not in launcher.AGENTS:
         raise typer.BadParameter(f"one of {', '.join(launcher.AGENTS)}")

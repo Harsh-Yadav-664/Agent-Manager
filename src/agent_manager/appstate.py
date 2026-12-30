@@ -18,7 +18,9 @@ from agent_manager import (
 )
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
+from agent_manager.models import now
 from agent_manager.providers._util import cli_probes_enabled
+from agent_manager.providers.help import fix
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AgentManager"
@@ -105,16 +107,18 @@ def info() -> dict[str, Any]:
     agents = []
     for name, p in cfg.providers.items():
         u = readings.get(name)
+        installed = name in launcher.AGENTS and launcher.find_binary(name) is not None
         agents.append(
             {
                 "agent": name,
                 "name": p.display_name or name,
                 "kind": p.kind,
                 "enabled": p.enabled,
-                "installed": name in launcher.AGENTS and launcher.find_binary(name) is not None,
+                "installed": installed,
                 "can_connect": name in ("claude", "codex"),
                 "connected": integrations.connected(name),
                 "problems": u.errors if u else [],
+                "fix": None if u is None or u.confirmed(now()) else fix(name, u.errors, installed),
                 "manual": store.get_manual(name) is not None,
             }
         )
