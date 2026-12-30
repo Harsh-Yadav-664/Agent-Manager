@@ -30,7 +30,7 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
   `dashboard.py` + `web/` (the app's screens: `app.js`, `app.css`), `integrations.py` (Claude hook, repo linking, scheduler),
   `measure.py` (what a task cost), `alerts.py` (desktop notifications).
 - `desktop.py` (window, tray), `appstate.py` (what the app remembers and can do), `settings.py` (config
-  edits that keep comments), `review.py`, `providers/help.py` (what to do without a reading).
+  edits that keep comments), `review.py`, `sessions.py` (which Claude sessions wait for the user), `providers/help.py` (what to do without a reading).
 - `packaging/` + `.github/workflows/app.yml`: the Windows installer and its install/update/uninstall test.
 - User data lives in `~/.agent-manager/` (override with `AGM_HOME`); tests isolate it.
 

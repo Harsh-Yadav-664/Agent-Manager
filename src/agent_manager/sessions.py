@@ -102,6 +102,8 @@ def record(event: dict[str, Any], at: datetime | None = None) -> None:
 
 def _moved_on(s: dict[str, Any], since: datetime) -> bool:
     """A question was answered if the conversation has gone on since: no event says so."""
+    if not s.get("transcript"):
+        return False
     with contextlib.suppress(OSError, ValueError):
         changed = Path(s["transcript"]).stat().st_mtime
         return changed > since.timestamp() + 2
@@ -132,7 +134,7 @@ def current(at: datetime | None = None) -> list[dict[str, Any]]:
         if state == "ended" or s.get("dismissed"):
             continue
         if state == "asking" and _moved_on(s, since):
-            state = "working"
+            state, s["what"], s["detail"] = "working", "", ""
         folder = s.get("folder") or ""
         project = next((n for n, p in projects.items() if _within(folder, p.repo)), None)
         mine = [t for t in doing if project and t.project == project]

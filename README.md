@@ -69,6 +69,8 @@ and tray icon, install with the `app` extra
 - **Today**: whether everything fits, each agent's week (used, planned, kept free) and what to start with.
 - **Tasks**, **Projects**, **Agents**: add and edit work, limit a project, link its folder, turn agents on
   or off, and see what to do when one can't be read.
+- **Waiting for you** (optional): which Claude Code session needs your permission, hit its limit or finished.
+  It adds a background hook to Claude Code. Prompts and answers are never stored.
 - **Ask**: a one-off question goes to the agent that can spare the quota. It can read, not change files.
 - **Review**: what got finished this week, what is stuck, and where the quota went.
 - **Settings**: reserve, alerts and quiet hours, start with Windows, backups.

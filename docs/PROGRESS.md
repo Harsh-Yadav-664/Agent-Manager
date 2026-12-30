@@ -75,6 +75,9 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - [x] **D5** `agm app`: window, tray icon, alerts, start with Windows, one copy at a time. `desktop.py`
 - [x] **D6** Windows installer, built on GitHub and tested there by installing, using, updating while in
       use, and uninstalling. `packaging/`, `.github/workflows/app.yml`
+- [x] **D9** Claude Code sessions that wait for permission, stopped at a limit or finished show on Today and
+      notify once. Opt-in. `sessions.py`, `tests/test_sessions.py` (with real events of 2.1.358)
+- [x] **D10** The brief for the next agent can be edited or only copied before anything opens.
 - [ ] **D7** Tried on the owner's laptop with real agents: window, a notification, sign-in start, connect.
 - [ ] **D8** Signed installer and a first public release (the owner decides).
 
@@ -86,6 +89,11 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - **The headline never says "fits" for work on an agent that can't be read.**
 - **The window has no script bridge.** The page only talks to the local server, under a strict CSP, so the
   browser and the app behave the same. Use `run_js`, not `evaluate_js` (it needs `eval`, which CSP blocks).
+- **A session event is a fact, silence is not.** Hooks run in the background without a shell, so they can't
+  block Claude. No event says that a question was answered, so a transcript changed since then means it was.
+  Prompts and answers are never stored.
+- **The installer never closes programs itself.** Windows' restart manager sends Ctrl+C to the whole console,
+  which would end the agent that started our MCP server. `agm app --stop` ends only our own programs.
 - **Uninstalling undoes only what starts that very copy**, so a copy run from source keeps working.
 
 - **Quality is not freshness.** `quality` = how a number was measured, fixed for good.
@@ -121,6 +129,8 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Known limits
 
+- Only Claude Code reports its sessions. After an app update, agents get the MCP server back in new sessions.
+- Which task a session works on is known only when its folder is linked and one task there is in progress.
 - `PLAN.md` is a file and can't update itself. It prints a "valid until" time; task commands
   rewrite it, but a hand edit of `tasks.yaml` reaches it only when something next asks for the plan.
 - The first request after a reading expires waits for the vendor CLI (about 6 to 12 s).

@@ -198,3 +198,10 @@ def test_real_events_of_claude_code_2_1_358():
         [("stopped", "Stopped: sign in again", "shop")],
         [],
     ]
+
+
+def test_a_question_without_a_transcript_stays_a_question(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)  # a folder changed after the question
+    os.utime(tmp_path, (T0.timestamp() + 90, T0.timestamp() + 90))
+    ask()
+    assert states(100) == [("s1", "asking")]

@@ -173,12 +173,13 @@ const screens = {
         <div style="flex:none"><button data-do="refresh" ${state.refreshing ? new Html("disabled") : ""}>${state.refreshing ? "Reading…" : "Read quota again"}</button></div></div>
       ${plan.providers.length ? h`<ul class="weeks">${plan.providers.map(week)}</ul><div class="key"><span>Used</span><span class="p">Planned</span><span class="f">Free</span><span class="k">Kept free</span></div>` : h`<p style="margin-top:20px">No agent is turned on. <a href="#agents">Choose your agents</a></p>`}</div></div>
       <div class="page">
-      ${state.sessions?.length > 0 && h`<section><h2>${needsYou().length ? "Waiting for you" : "Open sessions"}</h2><ul class="rows">${state.sessions.map(sessionRow)}</ul></section>`}
+      ${needsYou().length > 0 && h`<section><h2>Waiting for you</h2><ul class="rows">${needsYou().map(sessionRow)}</ul></section>`}
       ${doing.length > 0 && h`<section><h2>In progress</h2><ul class="rows">${doing.map((t) => taskRow(t))}</ul></section>`}
       <section><div class="head" style="margin-bottom:12px"><h2>${ready ? "Start with this" : "Today"}</h2>${newTask}</div>
         ${ready && h`<ul>${taskRow(ready, true)}</ul>`}
         ${others.length > 0 && h`<ul class="rows">${others.map((t) => taskRow(t))}</ul>`}
         ${!rest.length && h`<div class="empty"><h3>${doing.length ? "Nothing else for today" : tasks.length ? "Nothing planned for today" : "What do you need to finish?"}</h3><p>${plan.this_window.length ? `${plan.this_window.length} more planned for later this week. They wait so your quota lasts.` : "Add a task with a due date. You'll see which agent should do it, and whether it fits."}</p>${plan.this_window.length > 0 && h`<a class="button" href="#tasks">See all tasks</a>`}</div>`}</section>
+      ${state.sessions?.length > needsYou().length && h`<section><h2>${needsYou().length ? "Other sessions" : "Open sessions"}</h2><ul class="rows">${state.sessions.filter((s) => !needsYou().includes(s)).map(sessionRow)}</ul></section>`}
       ${notes.length > 0 && h`<section><h2>Worth knowing</h2>${notes.map((a) => h`<div class="notice"><p>${a.level === "critical" && h`<span class="tag bad">Urgent</span>`}${a.message.replace(/ If the session has ended.*/, "")}</p>${a.kind === "long-running" && h`<button data-do="release" data-id="${a.task_id}">Nobody is working on it</button>`}</div>`)}</section>`}</div>`;
   },
   tasks() {
