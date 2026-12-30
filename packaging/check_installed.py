@@ -75,6 +75,10 @@ time.sleep(6)
 assert first.poll() is None, "the app closed by itself"
 assert subprocess.run([gui], env=env, timeout=30).returncode == 0
 assert first.poll() is None
-run(agm, "app", "--stop")
+server = subprocess.Popen([agm, "mcp"], env=env, stdin=subprocess.PIPE)
+time.sleep(3)
+said = run(agm, "app", "--stop")
 assert first.wait(15) == 0
+assert "ended: 1" in said, "the MCP server would block an update"
+server.wait(5)
 print("all good")

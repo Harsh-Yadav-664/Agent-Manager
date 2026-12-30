@@ -330,8 +330,8 @@ def desktop_app(
 
     paths.ensure_home()
     if stop or uninstall:
-        desktop.stop_running()
-        desktop.end_other_copies()
+        closed, ended = desktop.stop_running(), desktop.end_other_copies()
+        print(f"app closed: {'yes' if closed else 'no'}; other copies ended: {ended}")
     if uninstall:
         for what in [
             *integrations.forget_this_copy(),

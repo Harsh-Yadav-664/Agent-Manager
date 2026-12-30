@@ -55,6 +55,10 @@ var
 begin
   { Ends the app and the copies that agents started. }
   if FileExists(ExpandConstant('{app}\agm.exe')) then
+  begin
+    Code := -1;
     Exec(ExpandConstant('{app}\agm.exe'), 'app --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    Log('Closing the old version gave ' + IntToStr(Code));
+  end;
   Result := '';
 end;
