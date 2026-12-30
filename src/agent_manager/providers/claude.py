@@ -106,11 +106,12 @@ def record_statusline(payload: dict[str, Any]) -> None:
 
 USAGE_LINE = re.compile(
     r"^Current (?P<kind>session|week)(?: \((?P<scope>[^)]*)\))?:\s*(?P<pct>\d+(?:\.\d+)?)%\s*used"
+    r"(?:\s*[·•]\s*(?!\s*resets\b)[^·•]+?)*"  # extra parts, such as "1h of 5h" or "day 5 of 7"
     r"(?:\s*[·•-]\s*resets\s+(?P<when>.+?))?\s*$",
     re.IGNORECASE,
 )
 WHEN = re.compile(
-    r"^(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?"
+    r"^(?:(?P<mon>[A-Za-z]{3})[a-z]*\s+(?P<day>\d{1,2}),?\s+(?:(?P<year>\d{4}),?\s+)?)?(?P<h>\d{1,2})(?::(?P<m>\d{2}))?"
     r"\s*(?P<ampm>am|pm)?\s*(?:\((?P<tz>[^)]+)\))?$",
     re.IGNORECASE,
 )
@@ -145,10 +146,9 @@ def parse_reset_text(text: str | None, at: datetime) -> datetime | None:
         hour = 0
     if m.group("mon"):
         month = MONTHS.index(m.group("mon").lower()[:3]) + 1
-        dt = local_now.replace(
-            month=month, day=int(m.group("day")), hour=hour, minute=minute, second=0, microsecond=0
-        )
-        if dt < local_now - timedelta(days=2):
+        year = int(m.group("year") or local_now.year)
+        dt = datetime(year, month, int(m.group("day")), hour, minute, tzinfo=tz)
+        if not m.group("year") and dt < local_now - timedelta(days=2):
             dt = dt.replace(year=dt.year + 1)  # "Jan 2" read in late December
     else:
         dt = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)
@@ -163,6 +163,8 @@ def parse_cli_usage(text: str, at: datetime) -> list[Window]:
     Verified with Claude Code 2.1 (Dec 2026):
       Current session: 37% used · resets Dec 4, 7:20pm (Asia/Kolkata)
       Current week (all models): 74% used · resets Dec 5, 1:30am (Asia/Kolkata)
+    and with 2.1.358, which adds a part and prints the year when it isn't this one:
+      Current week (all models): 18% used · day 5 of 7 · resets Jan 2, 2027, 1:30am (Asia/Kolkata)
     """
     windows: list[Window] = []
     for line in text.splitlines():

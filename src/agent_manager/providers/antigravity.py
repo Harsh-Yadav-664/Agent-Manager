@@ -382,6 +382,14 @@ def has_weekly(usage: ProviderUsage) -> bool:
     return any(w.name == "weekly" or w.name.startswith("weekly:") for w in usage.windows)
 
 
+def _agy_error(data: Any) -> str | None:
+    """agy's own reason for failing, without the sign-in link it adds (that link is private)."""
+    if not isinstance(data, dict) or not data.get("error"):
+        return None
+    first = str(data["error"]).strip().splitlines()[0]
+    return re.sub(r"https?://\S+", "", first).strip()[:200] or None
+
+
 def from_agy_cli(at: datetime) -> ProviderUsage | None:
     """Official `agy -p /usage`: a local command (0 tokens) that works with the app closed."""
     if not cli_probes_enabled():
@@ -411,6 +419,9 @@ def from_agy_cli(at: datetime) -> ProviderUsage | None:
             continue
     if data is None:
         raise RuntimeError(f"agy /usage gave no JSON (exit {out.returncode})")
+    reason = _agy_error(data)
+    if reason:
+        raise RuntimeError(f"Antigravity says: {reason}")
     windows = parse_agy_usage(data, at)
     if not windows:
         raise RuntimeError("agy /usage JSON had no quota entries")

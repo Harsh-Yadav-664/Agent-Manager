@@ -117,6 +117,9 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
+- 2026-12-30: First live check on the owner's laptop. Claude Code 2.1.358 words `/usage` differently, so
+  Claude read as unknown; fixed. agy's own error (account needs verifying) is now shown. When testing by
+  hand in Git Bash, `/usage` is rewritten to a path and becomes a real prompt: call it from Python.
 - 2026-12-30: C6. Data written by `aa70656` was opened, edited and read back by this branch and the reverse.
 - 2026-12-28: C1–C3, C5, and agents that aren't on this computer get no tasks.
 - 2026-12-28: R08, R09, R11–R13. The laptop session went offline before updating this file; a cloud
