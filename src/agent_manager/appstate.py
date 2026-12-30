@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import platform
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from agent_manager import (
@@ -24,9 +25,12 @@ from agent_manager.providers.help import fix
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AgentManager"
-FLAGS = {"onboarded", "alerts"}
 
-desktop = False  # set by the desktop shell: a window and tray icon are running
+# Set by the desktop app: it is running, and what it can do for the page.
+desktop = False
+show: Callable[[], None] | None = None
+quit_app: Callable[[], None] | None = None
+pick_folder: Callable[[str], str | None] | None = None
 
 
 def flags() -> dict[str, Any]:
@@ -73,6 +77,18 @@ def set_autostart(on: bool) -> None:
         else:
             with contextlib.suppress(FileNotFoundError):
                 reg.DeleteValue(key, RUN_NAME)
+
+
+def forget_this_copy() -> list[str]:
+    """See `integrations.forget_this_copy`."""
+    with contextlib.suppress(OSError):
+        reg = _registry()
+        with reg.OpenKey(reg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            command = str(reg.QueryValueEx(key, RUN_NAME)[0])
+        if integrations.self_argv(window=True)[0] in command:
+            set_autostart(False)
+            return ["start with Windows"]
+    return []
 
 
 # ------------------------------------------------------------------ for the page

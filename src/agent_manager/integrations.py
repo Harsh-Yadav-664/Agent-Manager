@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import html
 import json
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -410,20 +413,30 @@ def mcp_config_snippet() -> str:
 # ------------------------------------------------------------------ connect agents to the plan
 
 
-def connected(agent: str) -> bool:
-    """Whether this agent knows our MCP server. Reads its settings file, changes nothing."""
+def _mcp_command(agent: str) -> str | None:
+    """The program this agent starts for our MCP server, or None. Reads its settings file only."""
     if agent == "claude":
         config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
         f = (Path(config_dir) if config_dir else paths.user_home()) / ".claude.json"
         servers = (store.read_json(f, {}) or {}).get("mcpServers")
-        return isinstance(servers, dict) and "agent-manager" in servers
+        entry = servers.get("agent-manager") if isinstance(servers, dict) else None
+        return str(entry.get("command", "")) if isinstance(entry, dict) else None
     if agent == "codex":
         try:
             text = (codex_home() / "config.toml").read_text(encoding="utf-8")
         except (OSError, ValueError):
-            return False
-        return "[mcp_servers.agent-manager]" in text
-    return False
+            return None
+        m = re.search(r"^\[mcp_servers\.agent-manager\]\s*$([^\[]*)", text, re.M)
+        if m is None:
+            return None
+        command = re.search(r"""^command\s*=\s*(["'])(.*?)\1\s*$""", m.group(1), re.M)
+        return command.group(2).replace("\\\\", "\\") if command else ""
+    return None
+
+
+def connected(agent: str) -> bool:
+    """Whether this agent knows our MCP server."""
+    return _mcp_command(agent) is not None
 
 
 def connect(agent: str) -> str:
@@ -459,3 +472,34 @@ def _run_agent(argv: list[str]) -> subprocess.CompletedProcess[str]:
         creationflags=NO_WINDOW,
         check=False,
     )
+
+
+def forget_this_copy() -> list[str]:
+    """Before uninstalling: undo what would point at a program that is gone. Data is kept.
+
+    Another copy (for example one run from its source code) may have set these up instead, so
+    only what starts this very program is touched.
+    """
+    done: list[str] = []
+    program = self_argv()[0]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        command = (store.read_json(_settings_path(), {}) or {}).get("statusLine") or {}
+        if program in str(command.get("command", "")) and HOOK_MARK in command["command"]:
+            uninstall_claude_hook()
+            done.append("Claude Code status line")
+    for agent in ("claude", "codex"):
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            binary = launcher.find_binary(agent)
+            if binary and _mcp_command(agent) == program:
+                scope = ["--scope", "user"] if agent == "claude" else []
+                if _run_agent([binary, "mcp", "remove", *scope, "agent-manager"]).returncode == 0:
+                    done.append(f"{agent} connection")
+    if platform.system() == "Windows":
+        folder = str(Path(program).parent)
+        for task in (TASK_NAME, ALERTS_TASK):
+            with contextlib.suppress(OSError, subprocess.SubprocessError):
+                out = _run_scheduler(["schtasks", "/Query", "/XML", "/TN", task])
+                if out.returncode == 0 and folder in html.unescape(out.stdout):
+                    _run_scheduler(["schtasks", "/Delete", "/F", "/TN", task])
+                    done.append(task)
+    return done

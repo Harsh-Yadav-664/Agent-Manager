@@ -318,6 +318,26 @@ def dashboard(
     serve(port=port, open_browser=not no_open)
 
 
+@app.command("app")
+def desktop_app(
+    hidden: bool = typer.Option(False, "--hidden", help="Start in the tray."),
+    stop: bool = typer.Option(False, "--stop", help="Close the running app."),
+    uninstall: bool = typer.Option(False, "--prepare-uninstall", hidden=True),
+    smoke_test: Path | None = typer.Option(None, "--smoke-test", hidden=True),
+) -> None:
+    """Open the desktop app: its own window and a tray icon."""
+    from agent_manager import appstate, desktop
+
+    paths.ensure_home()
+    if stop or uninstall:
+        desktop.stop_running()
+    if uninstall:
+        for what in [*integrations.forget_this_copy(), *appstate.forget_this_copy()]:
+            print(f"removed: {what}")
+    if not (stop or uninstall):
+        raise typer.Exit(desktop.run(hidden, smoke_test))
+
+
 @app.command()
 def link(repo: Path, project: str = typer.Option(..., "--project", "-P")) -> None:
     """Link a repo to a project: writes .agent-manager/PLAN.md there and points AGENTS.md at it."""

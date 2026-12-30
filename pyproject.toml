@@ -33,8 +33,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-app = ["pywebview>=5", "pystray>=0.19", "Pillow>=10"]  # the desktop window and tray icon
+app = ["pywebview>=6", "pystray>=0.19", "Pillow>=10"]  # the desktop window and tray icon
 dev = ["pytest>=8", "ruff>=0.6"]
+build = ["pyinstaller>=6.10"]  # the Windows installer, see packaging/
 
 [project.scripts]
 agm = "agent_manager.cli:main"

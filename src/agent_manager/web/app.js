@@ -74,7 +74,7 @@ async function load(force) {
     state = { ...(state || { tasks: [], projects: [], ready: true }), plan: null, error: e.message }; last = "";
     draw();
   }
-  timer = setTimeout(load, state.refreshing ? 1500 : 60000);
+  timer = setTimeout(() => document.hidden || load(), state.refreshing ? 1500 : 60000);
 }
 async function loadApp() { app = await api("/api/app"); }
 async function change(path, body, said) {
@@ -366,7 +366,7 @@ async function sendAsk(path) {
   throw new Error("The plan keeps changing. Try again in a moment.");
 }
 async function pickFolder(now) {
-  if (window.pywebview?.api?.pick_folder) return window.pywebview.api.pick_folder(now || "");
+  if (app?.desktop) { try { return (await api("/api/pick-folder", { start: now })).folder; } catch { /* no window: type it */ } }
   const r = await dialog(h`<h2>Which folder?</h2><label class="f">Full path<input name="path" required value="${now || ""}" placeholder="D:\\CODE\\my-project"></label>`, [CANCEL, { label: "Choose", value: "yes", look: "main" }]);
   return r?.choice === "yes" ? r.data.get("path").trim() : null;
 }

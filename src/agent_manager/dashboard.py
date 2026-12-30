@@ -191,6 +191,24 @@ def _refresh_in_background(b: dict[str, Any]) -> None:
     reader.start(everything=True)
 
 
+def _show(b: dict[str, Any]) -> None:
+    if appstate.show is None:
+        raise OSError("this isn't the desktop app")
+    appstate.show()
+
+
+def _quit(b: dict[str, Any]) -> None:
+    if appstate.quit_app is None:
+        raise OSError("this isn't the desktop app")
+    threading.Timer(0.2, appstate.quit_app).start()  # after this answer is sent
+
+
+def _pick_folder(b: dict[str, Any]) -> dict[str, Any]:
+    if appstate.pick_folder is None:
+        raise OSError("this isn't the desktop app")
+    return {"folder": appstate.pick_folder(str(b.get("start") or ""))}
+
+
 READS: dict[str, Callable[[], Any]] = {
     "/api/state": _state,
     "/api/app": appstate.info,
@@ -209,6 +227,9 @@ ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "/api/manual": _manual,
     "/api/backup": _backup,
     "/api/restore": _restore,
+    "/api/show": _show,
+    "/api/quit": _quit,
+    "/api/pick-folder": _pick_folder,
     "/api/read": _refresh_in_background,
 }
 

@@ -98,13 +98,16 @@ def news(plan: Plan, state: dict[str, Any], at: datetime) -> tuple[list[str], di
     return out, {"full": full, "deadlines": seen}
 
 
-def deliver(title: str, body: str) -> None:
+def system_deliver(title: str, body: str) -> None:
     """Show one notification with the operating system's own tool, or raise."""
     if not cli_probes_enabled():
         raise OSError("notifications are switched off (AGM_DISABLE_CLI_PROBES)")
     out = _notify(title, body)
     if out.returncode != 0:
         raise OSError(out.stderr.strip() or f"notification failed (exit {out.returncode})")
+
+
+deliver = system_deliver  # the desktop app sends through its tray icon instead
 
 
 def _notify(title: str, body: str, preview: bool = False) -> subprocess.CompletedProcess[str]:
