@@ -110,7 +110,7 @@ label.f > *, .f .hint { color: var(--ink); } .f .hint { color: var(--dim); }
 .task.next { background: var(--soft); border: 0 !important; border-radius: 14px; padding: 18px 20px; margin-bottom: 8px; }
 .task.next h3 { font-size: 20px; letter-spacing: -.01em; }
 .tag { display: inline-block; border-radius: 6px; padding: 0 7px; font-size: 13px; font-weight: 600; background: var(--soft); color: var(--ink); margin-right: 5px; }
-.task.next .tag { background: var(--bg); }
+.task.next .tag:not(.bad, .warn, .on) { background: var(--bg); }
 .tag.bad { background: var(--coral); color: #2b0a04; } .tag.warn { background: var(--amber); color: #2c1d00; } .tag.on { background: var(--lime); color: #0c1f1a; }
 .menu { position: relative; } .menu > div { position: absolute; right: 0; top: calc(100% + 4px); z-index: 5; background: var(--bg); border: 1px solid var(--line); border-radius: 11px; padding: 5px; box-shadow: 0 10px 30px #0003; display: grid; min-width: 230px; }
 .menu > div button { border: 0; text-align: left; background: none; } .menu > div button:hover { background: var(--soft); }

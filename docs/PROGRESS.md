@@ -16,9 +16,9 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 ## Now
 
 - Release A and B (R01–R13) are on `claude/project-thread-enxw05` (PR 1). `claude/project-thread-xqbsoi`
-  (PR 2) builds on it with fixes to R12 and R13 and the first Release C items. Both await the
-  owner's review; merge PR 1 first.
-- **Next: C4.** Failing scenario: a Codex task that ran next to other Codex work gets the default cost,
+  (PR 2) builds on it with Release C and the desktop app (Release D). Both await the owner's review;
+  merge PR 1 first.
+- **Next: D7** (needs the laptop), then C4. Failing scenario for C4: a Codex task that ran next to other Codex work gets the default cost,
   although its session log holds token counts and percentages.
 - **Needs the owner's laptop:** compare a logged task cost with the change `agm usage` shows for the
   same task; run `agm alerts on` and see a real notification; try `agm continue` between two real agents.
@@ -65,7 +65,28 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - [x] **C6** Automatic daily backup of the user's data, and `agm backup restore`. `tests/test_backup.py`
 - [ ] **C4** Cost from Codex session logs, which hold token counts and percentages side by side.
 
+### Release D: a real app
+
+- [x] **D1** New screens for desktop and phone widths: Today, Tasks, Projects, Agents, Ask, Review, Settings.
+      `web/app.js`, `dashboard.py`, `tests/test_app.py`
+- [x] **D2** Settings are edited in the app and keep the comments in `config.yaml`. `settings.py`
+- [x] **D3** First-run setup without a terminal. `appstate.py`
+- [x] **D4** Every agent without a live reading says what to do about it. `providers/help.py`
+- [x] **D5** `agm app`: window, tray icon, alerts, start with Windows, one copy at a time. `desktop.py`
+- [x] **D6** Windows installer, built on GitHub and tested there by installing, using, updating while in
+      use, and uninstalling. `packaging/`, `.github/workflows/app.yml`
+- [ ] **D7** Tried on the owner's laptop with real agents: window, a notification, sign-in start, connect.
+- [ ] **D8** Signed installer and a first public release (the owner decides).
+
 ## Design decisions
+
+- **One set of screens.** The app window, the browser and later a phone show the same page. It has no
+  build step and no framework, and escapes every value unless it was made by the `h` template.
+- **The page never waits for an agent.** `/api/state` answers from the last plan and reads in the background.
+- **The headline never says "fits" for work on an agent that can't be read.**
+- **The window has no script bridge.** The page only talks to the local server, under a strict CSP, so the
+  browser and the app behave the same. Use `run_js`, not `evaluate_js` (it needs `eval`, which CSP blocks).
+- **Uninstalling undoes only what starts that very copy**, so a copy run from source keeps working.
 
 - **Quality is not freshness.** `quality` = how a number was measured, fixed for good.
   `ProviderUsage.freshness(at)` = whether it still holds: `current`, `stale`, `reset-unverified`,
@@ -117,6 +138,8 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
+- 2026-12-30: Release D. Checked in a browser with 33 click-through steps at 1280 px and screenshots at
+  390 px; the window itself is checked by the Windows build.
 - 2026-12-30: First live check on the owner's laptop. Claude Code 2.1.358 words `/usage` differently, so
   Claude read as unknown; fixed. agy's own error (account needs verifying) is now shown. When testing by
   hand in Git Bash, `/usage` is rewritten to a path and becomes a real prompt: call it from Python.

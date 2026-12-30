@@ -146,6 +146,8 @@ function verdict() {
     const who = [...new Set(loose.map((a) => nameOf(a.provider)))].join(" and ");
     return [`${loose.length} task${loose.length > 1 ? "s" : ""} can't be confirmed`, `${loose.length > 1 ? "They're" : "It's"} planned on ${who}, whose quota can't be read right now. ${wait ? `${wait} more must wait for a reset.` : "The rest fits."}`];
   }
+  const late = open.filter((t) => /overdue|was due/.test(dueText(t.deadline)));
+  if (late.length) return [late.length === 1 ? `“${late[0].title}” is overdue` : `${late.length} tasks are overdue`, `There is quota for ${late.length === 1 ? "it" : "them"}, so start there.${wait ? ` ${wait} other task${wait > 1 ? "s" : ""} must wait for a reset.` : " Everything else fits too."}`];
   if (wait) return [`${wait} task${wait > 1 ? "s have" : " has"} to wait for a reset`, `No deadline is at risk. The other ${open.length - wait} fit.`];
   return ["Everything you've planned fits", open.some((t) => t.deadline) ? "There is enough quota for every deadline." : "Add due dates and the plan will protect the quota they need."];
 }

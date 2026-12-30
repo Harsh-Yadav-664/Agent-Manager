@@ -30,9 +30,17 @@ finish.
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+![Today: every agent's week, and what to start with](docs/images/today.png)
+
 ## Install
 
-Requires Python 3.10+.
+**Windows app.** Download `AgentManager-Setup.exe`, open it, and answer three questions. It needs no
+Python, terminal or administrator rights. There is no release yet: each
+[Windows app build](https://github.com/Harsh-Yadav-664/Agent-Manager/actions/workflows/app.yml) has the
+installer under *Artifacts* (sign in to GitHub to download it). It isn't signed yet, so Windows may
+warn; choose *More info*, then *Run anyway*.
+
+**Any system, with Python 3.10+.**
 
 ```bash
 pipx install git+https://github.com/Harsh-Yadav-664/Agent-Manager
@@ -52,12 +60,24 @@ agm link ~/code/kaggle-comp -P kaggle      # agents in that repo now follow the 
 agm schedule install --at 09:00            # refresh every morning
 ```
 
-The **dashboard** (`agm dashboard`) shows what's left on every agent, today's plan with
-open/start/done buttons, a one-line add-task box, and an **Ask** box: type a one-off prompt and
-it goes to the agent with the most room (read-only, headless), or opens that agent in a new
-terminal. It runs locally on `127.0.0.1` only. From the terminal: `agm ask "..." --run`.
+The same screens as the app open in a browser with `agm dashboard`, on `127.0.0.1` only. For the window
+and tray icon, install with the `app` extra
+(`pipx install "agent-manager[app] @ git+https://github.com/Harsh-Yadav-664/Agent-Manager"`) and run `agm app`.
+
+## The app
+
+- **Today**: whether everything fits, each agent's week (used, planned, kept free) and what to start with.
+- **Tasks**, **Projects**, **Agents**: add and edit work, limit a project, link its folder, turn agents on
+  or off, and see what to do when one can't be read.
+- **Ask**: a one-off question goes to the agent that can spare the quota. It can read, not change files.
+- **Review**: what got finished this week, what is stuck, and where the quota went.
+- **Settings**: reserve, alerts and quiet hours, start with Windows, backups.
+
+Closing the window keeps it in the tray, where it can alert you. Uninstalling keeps your tasks and settings.
 
 ## Desktop alerts
+
+In the app: Settings, Alerts. Without it:
 
 `agm alerts on` (Windows) checks every 15 minutes and notifies you when an agent hits its limit, when it
 is available again, and when a deadline is in trouble. Each is sent once. Quiet hours are 22:00 to 08:00;
@@ -146,7 +166,8 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 | Command | |
 |---|---|
 | `agm plan` | Read usage, plan, write `PLAN.md` + `plan.json` |
-| `agm dashboard` | Local web UI |
+| `agm app` | The desktop app (`--hidden` starts it in the tray, `--stop` closes it) |
+| `agm dashboard` | The same screens in a browser |
 | `agm ask "..." [--tier low] [--run \| --open]` | Route a one-off prompt to the best agent; run it read-only or open a session |
 | `agm open <agent> [--task ID]` | Open an agent in a new terminal (in the task's repo) |
 | `agm next [-a codex] [--later]` | Next task that can start now; `--later` also offers work planned for later |
@@ -176,8 +197,7 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 ## Roadmap
 
 Team mode (shared budgets, per-developer caps, hosted dashboard), an API routing proxy
-(LiteLLM / OpenRouter), more agents (Cursor, Copilot, Gemini CLI), desktop notifications and a
-tray app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
+(LiteLLM / OpenRouter), more agents (Cursor, Copilot, Gemini CLI) and a phone app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
 and ideas not built yet (multiple accounts per tool, smarter quick-ask routing, ...).
 
 ## Development

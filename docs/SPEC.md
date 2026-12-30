@@ -55,5 +55,5 @@ project status so any agent can pick up without chat history.
 - Request-level routing proxy for APIs (LiteLLM / OpenRouter integration).
 - Fully automatic agent sessions (v0.2 can open a session or run a read-only one-off ask; see IDEAS.md).
 - LLM-assisted task sizing.
-- Native tray/menu-bar app, desktop notifications.
+- Phone app with the same screens. (The Windows tray app and notifications are built.)
 - More providers: Cursor, Copilot, Gemini CLI, OpenRouter.
