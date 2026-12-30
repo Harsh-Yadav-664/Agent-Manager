@@ -238,7 +238,7 @@ class App:
         self._start_tray()
         threading.Thread(target=self._loop, daemon=True).start()
         try:
-            if not self._run_window(on_window):
+            if not self._run_window(on_window) and on_window is None:
                 self._run_in_browser()
         finally:
             self.stopping.set()

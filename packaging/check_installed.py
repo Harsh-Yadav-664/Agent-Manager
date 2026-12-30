@@ -31,8 +31,8 @@ def run(*args: str, timeout: int = 90) -> str:
 # 1. the command line, with every module that plans and writes files
 print(run(agm, "version"))
 run(agm, "init")
-run(agm, "task", "add", "Check the installer", "--due", "tomorrow")
-assert "Check the installer" in run(agm, "task", "list")
+run(agm, "task", "add", "Report", "--due", "tomorrow")
+assert "Report" in run(agm, "task", "list")
 run(agm, "plan")
 run(agm, "doctor")
 
