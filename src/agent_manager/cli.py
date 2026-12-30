@@ -320,11 +320,7 @@ def dashboard(
 def link(repo: Path, project: str = typer.Option(..., "--project", "-P")) -> None:
     """Link a repo to a project: writes .agent-manager/PLAN.md there and points AGENTS.md at it."""
     paths.ensure_home()
-    changed = integrations.link_repo(repo, project)
-    links_path = paths.links_file()
-    links = store.read_json(links_path, {}) or {}
-    links[project] = str(repo.expanduser().resolve())
-    store.write_json(links_path, links)
+    changed = service.link_project(repo, project)
     service.build_plan(refresh=False)
     for c in changed:
         console.print(f"  updated {c}")
@@ -785,17 +781,17 @@ def mcp_run(ctx: typer.Context) -> None:
 @mcp_app.command("config")
 def mcp_config() -> None:
     """Print an MCP server config snippet for Claude Code, Codex, Antigravity, etc."""
-    agm = Path(sys.executable).with_name("agm.exe" if sys.platform == "win32" else "agm")
-    exe = Path(sys.executable).as_posix()
+    command, *args = integrations.self_argv("mcp")
+    exe = Path(command).as_posix()
     # Plain print: rich would treat [mcp_servers.agent-manager] as a style tag and drop it.
     print(integrations.mcp_config_snippet())
     print(
         "\nClaude Code:\n"
-        f'  claude mcp add --scope user agent-manager -- "{agm}" mcp\n'
+        f"  claude mcp add --scope user agent-manager -- {integrations.self_command('mcp')}\n"
         "\nCodex (~/.codex/config.toml):\n"
         "  [mcp_servers.agent-manager]\n"
         f'  command = "{exe}"\n'
-        '  args = ["-m", "agent_manager", "mcp"]\n'
+        f"  args = {json.dumps(args)}\n"
         "\nAntigravity: paste the JSON above into its MCP settings (mcp_config.json)."
     )
 

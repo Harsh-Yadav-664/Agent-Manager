@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import platform
 import shlex
 import shutil
@@ -14,12 +15,13 @@ from typing import Literal
 
 from pydantic import BaseModel
 
-from agent_manager import paths, store
+from agent_manager import launcher, paths, store
 from agent_manager.providers._util import NO_WINDOW, cli_probes_enabled, parse_time
 from agent_manager.providers.claude import claude_dir
+from agent_manager.providers.codex import codex_home
 
 CHAIN_FILE = "claude_statusline_chain.json"
-HOOK_MARK = "agent_manager"
+HOOK_MARK = "hook claude-statusline"
 LINK_START = "<!-- agent-manager:start -->"
 LINK_END = "<!-- agent-manager:end -->"
 TASK_NAME = "AgentManagerDailyPlan"
@@ -27,12 +29,26 @@ ALERTS_TASK = "AgentManagerAlerts"
 ALERTS_EVERY_MINUTES = 15
 
 
-def self_command() -> str:
-    """A command line that runs this package with the current interpreter."""
-    exe = sys.executable
+def self_argv(*args: str, window: bool = False) -> list[str]:
+    """How to run this program again. The installed app has its own .exe files and no Python.
+
+    window=False is the command-line program. window=True never shows a console (Windows).
+    """
+    exe = Path(sys.executable)
+    if getattr(sys, "frozen", False):
+        return [str(exe.with_name("AgentManager.exe" if window else "agm.exe")), *args]
+    windowless = exe.with_name("pythonw.exe")
+    if window and windowless.exists():
+        exe = windowless
+    return [str(exe), "-m", "agent_manager", *args]
+
+
+def self_command(*args: str, window: bool = False) -> str:
+    """The same as one command line."""
+    argv = self_argv(*args, window=window)
     if platform.system() == "Windows":
-        return f'"{exe}" -m agent_manager'
-    return f"{shlex.quote(exe)} -m agent_manager"
+        return f'"{argv[0]}" ' + " ".join(argv[1:])
+    return shlex.join(argv)
 
 
 # ------------------------------------------------------------------ Claude Code status line
@@ -46,10 +62,11 @@ def install_claude_hook() -> str:
     settings_path = _settings_path()
     settings = store.read_json(settings_path, {}) or {}
     current = settings.get("statusLine") or {}
-    cmd = f"{self_command()} hook claude-statusline"
-    if HOOK_MARK in str(current.get("command", "")):
+    cmd = self_command("hook", "claude-statusline")
+    ours = HOOK_MARK in str(current.get("command", ""))
+    if ours and current["command"] == cmd:
         return "already installed"
-    if current:
+    if current and not ours:
         store.write_json(paths.state_dir() / CHAIN_FILE, current)
     settings["statusLine"] = {"type": "command", "command": cmd, "padding": 0}
     if settings_path.exists():
@@ -174,7 +191,7 @@ def install_schedule(time_hhmm: str = "09:00") -> str:
             f"Windows Task Scheduler: '{TASK_NAME}' daily at {time_hhmm} "
             "(runs on battery, catches up after a missed start)"
         )
-    line = f"{int(mm)} {int(hh)} * * * {self_command()} plan --quiet  # {TASK_NAME}"
+    line = f"{int(mm)} {int(hh)} * * * {self_command('plan', '--quiet')}  # {TASK_NAME}"
     current = subprocess.run(["crontab", "-l"], capture_output=True, text=True, check=False)
     lines = [ln for ln in current.stdout.splitlines() if TASK_NAME not in ln]
     lines.append(line)
@@ -296,10 +313,10 @@ def windows_task_xml(hour: int, minute: int) -> str:
       <Enabled>true</Enabled>
       <ScheduleByDay><DaysInterval>1</DaysInterval></ScheduleByDay>
     </CalendarTrigger>"""
-    return _task_xml("Agent Manager daily plan refresh", trigger, sys.executable, "plan --quiet")
+    return _task_xml("Agent Manager daily plan refresh", trigger, self_argv("plan", "--quiet"))
 
 
-def _task_xml(description: str, trigger: str, command: str, arguments: str) -> str:
+def _task_xml(description: str, trigger: str, argv: list[str]) -> str:
     from xml.sax.saxutils import escape
 
     return f"""<?xml version="1.0" encoding="UTF-16"?>
@@ -326,8 +343,8 @@ def _task_xml(description: str, trigger: str, command: str, arguments: str) -> s
   </Settings>
   <Actions Context="Author">
     <Exec>
-      <Command>{escape(command)}</Command>
-      <Arguments>-m agent_manager {arguments}</Arguments>
+      <Command>{escape(argv[0])}</Command>
+      <Arguments>{escape(" ".join(argv[1:]))}</Arguments>
     </Exec>
   </Actions>
 </Task>
@@ -347,9 +364,8 @@ def alerts_task_xml() -> str:
       <StartBoundary>{start}</StartBoundary>
       <Enabled>true</Enabled>
     </TimeTrigger>"""
-    windowless = Path(sys.executable).with_name("pythonw.exe")
-    command = str(windowless) if windowless.exists() else sys.executable
-    return _task_xml("Agent Manager desktop alerts", trigger, command, "alerts check --quiet")
+    argv = self_argv("alerts", "check", "--quiet", window=True)
+    return _task_xml("Agent Manager desktop alerts", trigger, argv)
 
 
 def install_alerts(name: str = ALERTS_TASK) -> None:
@@ -385,8 +401,61 @@ def uninstall_schedule() -> str:
 
 
 def mcp_config_snippet() -> str:
-    exe = sys.executable
+    command, *args = self_argv("mcp")
     return json.dumps(
-        {"mcpServers": {"agent-manager": {"command": exe, "args": ["-m", "agent_manager", "mcp"]}}},
-        indent=2,
+        {"mcpServers": {"agent-manager": {"command": command, "args": args}}}, indent=2
+    )
+
+
+# ------------------------------------------------------------------ connect agents to the plan
+
+
+def connected(agent: str) -> bool:
+    """Whether this agent knows our MCP server. Reads its settings file, changes nothing."""
+    if agent == "claude":
+        config_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+        f = (Path(config_dir) if config_dir else paths.user_home()) / ".claude.json"
+        servers = (store.read_json(f, {}) or {}).get("mcpServers")
+        return isinstance(servers, dict) and "agent-manager" in servers
+    if agent == "codex":
+        try:
+            text = (codex_home() / "config.toml").read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            return False
+        return "[mcp_servers.agent-manager]" in text
+    return False
+
+
+def connect(agent: str) -> str:
+    """Add our MCP server with the agent's own command. Only ever on the user's request."""
+    binary = launcher.find_binary(agent)
+    if agent not in ("claude", "codex"):
+        raise ValueError(f"{agent} has no command for this; copy the settings instead")
+    if binary is None:
+        raise FileNotFoundError(f"{agent} was not found on this computer")
+    if connected(agent):
+        return "already connected"
+    scope = ["--scope", "user"] if agent == "claude" else []
+    argv = [binary, "mcp", "add", *scope, "agent-manager", "--", *self_argv("mcp")]
+    out = _run_agent(argv)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or out.stdout.strip() or f"{agent} refused")
+    if agent == "claude":
+        install_claude_hook()
+    return "connected"
+
+
+def _run_agent(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    if not cli_probes_enabled():
+        raise OSError("agent commands are switched off (AGM_DISABLE_CLI_PROBES)")
+    return subprocess.run(
+        argv,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=60,
+        stdin=subprocess.DEVNULL,
+        creationflags=NO_WINDOW,
+        check=False,
     )

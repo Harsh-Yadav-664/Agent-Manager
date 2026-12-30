@@ -2,25 +2,224 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import subprocess
 import threading
 import webbrowser
-from datetime import date
+from collections.abc import Callable
+from datetime import date, datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 import yaml
+from pydantic import ValidationError
 
-from agent_manager import integrations, launcher, paths, service, store
+from agent_manager import (
+    appstate,
+    backup,
+    integrations,
+    launcher,
+    paths,
+    review,
+    service,
+    settings,
+    store,
+)
+from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task
 
 _lock = threading.Lock()
+CSP = "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; base-uri 'none'"
+FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/index.html": ("index.html", "text/html; charset=utf-8"),
+    "/app.css": ("app.css", "text/css; charset=utf-8"),
+    "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
+}
 UNREADABLE = (yaml.YAMLError, ValueError, TypeError, AttributeError, OSError)
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
+
+
+# ------------------------------------------------------------------ what the page can read and do
+
+
+class _Reader:
+    """Re-reads agents in the background, one run at a time, so the page never waits for them."""
+
+    def __init__(self) -> None:
+        self._thread: threading.Thread | None = None
+        self._guard = threading.Lock()
+
+    @property
+    def running(self) -> bool:
+        return self._thread is not None and self._thread.is_alive()
+
+    def start(self, everything: bool = False) -> None:
+        with self._guard:
+            if not self.running:
+                target = service.refresh_plan if everything else service.read_due_agents
+                self._thread = threading.Thread(target=self._run, args=(target,), daemon=True)
+                self._thread.start()
+
+    @staticmethod
+    def _run(target: Callable[[], Any]) -> None:
+        # The page asks for the plan again and gets any lasting problem from there.
+        with contextlib.suppress(Exception):
+            target()
+
+
+reader = _Reader()
+
+
+def _state() -> dict[str, Any]:
+    with _lock:
+        plan, due = service.plan_without_waiting()
+    if due:
+        reader.start()
+    return {
+        "plan": plan.model_dump(mode="json"),
+        "tasks": [t.model_dump(mode="json") for t in tasks_mod.load()],
+        "refreshing": reader.running,
+        "projects": sorted(config_mod.load().projects),
+        "ready": appstate.onboarded(),
+    }
+
+
+def _task_fields(b: dict[str, Any]) -> dict[str, Any]:
+    out = {k: v for k, v in b.items() if k != "id"}
+    if "title" in out:
+        out["title"] = str(out["title"] or "").strip()
+        if not out["title"]:
+            raise ValueError("Give the task a title")
+    if "project" in out:
+        out["project"] = str(out["project"] or "").strip() or "general"
+    if "deadline" in out:
+        due = out["deadline"] or None
+        out["deadline"] = date.fromisoformat(due) if due and len(due) == 10 else due
+    if "agents" in out:
+        out["agents"] = [a for a in out["agents"] or [] if a]
+    return out
+
+
+def _add(b: dict[str, Any]) -> dict[str, Any]:
+    t = Task(**_task_fields({"title": "", **b}))
+    tasks_mod.add(t)
+    return t.model_dump(mode="json")
+
+
+def _edit(b: dict[str, Any]) -> None:
+    tasks_mod.edit(str(b.get("id")), _task_fields(b))
+
+
+def _delete(b: dict[str, Any]) -> None:
+    if tasks_mod.remove(str(b.get("id"))) is None:
+        raise KeyError("That task is already gone")
+
+
+def _status(b: dict[str, Any]) -> None:
+    task_id, status = str(b.get("id")), b.get("status")
+    if status == "doing":
+        service.start_task(task_id)
+    elif status in ("done", "blocked"):
+        service.finish_task(task_id, status=status, note=b.get("note") or None)
+    elif status == "todo":
+        tasks_mod.update(task_id, status="todo")
+    else:
+        raise ValueError("unknown status")
+
+
+def _settings(b: dict[str, Any]) -> None:
+    settings.update(b)
+
+
+def _app(b: dict[str, Any]) -> None:
+    if "alerts" in b:
+        appstate.set_alerts(b["alerts"] is True)
+    if "autostart" in b:
+        appstate.set_autostart(b["autostart"] is True)
+
+
+def _setup(b: dict[str, Any]) -> None:
+    appstate.finish_setup(b.get("agents") or {})
+
+
+def _link(b: dict[str, Any]) -> dict[str, Any]:
+    project, repo = str(b.get("project") or "").strip(), str(b.get("repo") or "").strip()
+    if not project or not repo:
+        raise ValueError("Choose a folder")
+    changed = service.link_project(Path(repo), project)
+    return {"changed": changed}
+
+
+def _manual(b: dict[str, Any]) -> None:
+    agent = str(b.get("agent"))
+    if agent not in config_mod.load().providers:
+        raise KeyError(f"no agent named {agent}")
+    if b.get("clear"):
+        store.clear_manual(agent)
+        return
+    data: dict[str, Any] = {}
+    for key, top in (("weekly_pct", 100), ("five_hour_pct", 100), ("spent_usd", None)):
+        if b.get(key) not in (None, ""):
+            data[key] = float(b[key])
+            if not 0 <= data[key] <= (top or float("inf")):
+                raise ValueError("Use a number from 0 to 100" if top else "Use a positive amount")
+    for key in ("weekly_resets_at", "five_hour_resets_at"):
+        if b.get(key):
+            data[key] = datetime.fromisoformat(b[key]).astimezone().isoformat()
+    if not data:
+        raise ValueError("Enter how much is used")
+    store.set_manual(agent, data)
+
+
+def _backup(b: dict[str, Any]) -> dict[str, Any]:
+    with store.locked():
+        return {"name": backup.create()}
+
+
+def _restore(b: dict[str, Any]) -> dict[str, Any]:
+    return {"saved": backup.restore(str(b.get("name")))}
+
+
+def _refresh_in_background(b: dict[str, Any]) -> None:
+    reader.start(everything=True)
+
+
+READS: dict[str, Callable[[], Any]] = {
+    "/api/state": _state,
+    "/api/app": appstate.info,
+    "/api/review": review.review,
+}
+ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
+    "/api/task/add": _add,
+    "/api/task/edit": _edit,
+    "/api/task/delete": _delete,
+    "/api/task/status": _status,
+    "/api/settings": _settings,
+    "/api/app": _app,
+    "/api/setup": _setup,
+    "/api/link": _link,
+    "/api/connect": lambda b: {"message": integrations.connect(str(b.get("agent")))},
+    "/api/manual": _manual,
+    "/api/backup": _backup,
+    "/api/restore": _restore,
+    "/api/read": _refresh_in_background,
+}
+
+
+def plain(exc: Exception) -> str:
+    """A pydantic error as one readable line; other errors as they are."""
+    if isinstance(exc, ValidationError):
+        first = exc.errors()[0]
+        where = " ".join(str(x).replace("_", " ") for x in first["loc"][-2:])
+        return f"{where}: {first['msg']}".removeprefix(": ")
+    return str(exc)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -40,6 +239,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Content-Security-Policy", CSP)
         self.end_headers()
         self.wfile.write(body)
 
@@ -60,9 +261,15 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         if not self._host_ok():
             return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
-        if self.path in ("/", "/index.html"):
-            html = resources.files("agent_manager").joinpath("web/index.html").read_bytes()
-            return self._send(200, html, "text/html; charset=utf-8")
+        if self.path in FILES:
+            name, ctype = FILES[self.path]
+            data = resources.files("agent_manager").joinpath("web", name).read_bytes()
+            return self._send(200, data, ctype)
+        if self.path in READS:
+            try:
+                return self._json(READS[self.path]())
+            except (service.PlanUnavailable, *UNREADABLE) as exc:
+                return self._json({"error": str(exc)}, 503)
         if self.path == "/api/plan":
             try:
                 with _lock:
@@ -88,6 +295,17 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/api/schedule/enable":
             try:
                 return self._json(integrations.enable_schedule().model_dump(mode="json"))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                return self._json({"error": str(exc)}, 400)
+        if self.path in ACTIONS:
+            try:
+                return self._json(ACTIONS[self.path](self._body()) or {"ok": True})
+            except KeyError as exc:
+                return self._json({"error": str(exc.args[0])}, 404)
+            except (service.PlanUnavailable, yaml.YAMLError) as exc:
+                return self._json({"error": str(exc)}, 503)
+            except (ValidationError, ValueError, TypeError) as exc:
+                return self._json({"error": plain(exc)}, 400)
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 return self._json({"error": str(exc)}, 400)
         # Long-running agent calls stay outside the plan lock.
@@ -186,8 +404,15 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"error": error, "route": route}, HTTPStatus.CONFLICT)
 
 
-def serve(port: int = 7878, open_browser: bool = True) -> None:
+def start_server(port: int = 0) -> ThreadingHTTPServer:
+    """A server for this computer only. Port 0 picks a free one. The caller runs it."""
     httpd = ThreadingHTTPServer(("127.0.0.1", port), Handler)
+    httpd.daemon_threads = True
+    return httpd
+
+
+def serve(port: int = 7878, open_browser: bool = True) -> None:
+    httpd = start_server(port)
     url = f"http://127.0.0.1:{port}/"
     print(f"Agent Manager dashboard: {url}  (Ctrl+C to stop)")
     if open_browser:

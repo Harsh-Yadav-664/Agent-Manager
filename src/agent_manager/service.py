@@ -13,7 +13,7 @@ from uuid import uuid4
 
 import yaml
 
-from agent_manager import __version__, collector, measure, paths, render, store
+from agent_manager import __version__, collector, integrations, measure, paths, render, store
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
@@ -151,14 +151,38 @@ def current_plan() -> Plan:
     rebuilds. Raises PlanUnavailable rather than returning an outdated plan.
     """
     plan = load_plan()
-    if (
+    return plan if _still_holds(plan) else build_plan(refresh=False)
+
+
+def _still_holds(plan: Plan | None) -> bool:
+    return (
         plan is not None
         and plan.valid_until is not None
         and plan.generated_at <= now() < plan.valid_until
         and plan.revision == input_revision()
-    ):
-        return plan
-    return build_plan(refresh=False)
+    )
+
+
+def plan_without_waiting() -> tuple[Plan, bool]:
+    """The best plan available at once, and whether some agent is due for another reading.
+
+    Old readings in it are marked as such, as everywhere else.
+    """
+    plan = load_plan()
+    if _still_holds(plan):
+        return plan, False
+    cfg = _load_config()
+    known = {u.provider: u for u in store.load_usage()}
+    at = now()
+    due = any(
+        n not in known or collector.needs_refresh(known[n], at) for n in cfg.enabled_providers()
+    )
+    return replan(), due
+
+
+def read_due_agents() -> None:
+    """Re-read the agents that are due. Slow: it may run their command-line tools."""
+    collector.cached_or_collect(_load_config())
 
 
 def preview_plan() -> Plan:
@@ -614,6 +638,16 @@ def reread(provider: str) -> Plan:
     """Read one provider again, after using it, and publish the plan."""
     collector.collect(_load_config(), only=[provider])
     return replan()
+
+
+def link_project(repo: Path, project: str) -> list[str]:
+    """Point a repo's agents at the plan and remember the folder. Returns the files changed."""
+    changed = integrations.link_repo(repo, project)
+    with store.locked():
+        links = store.read_json(paths.links_file(), {}) or {}
+        links[project] = str(repo.expanduser().resolve())
+        store.write_json(paths.links_file(), links)
+    return changed
 
 
 def project_folder(project: str) -> str | None:

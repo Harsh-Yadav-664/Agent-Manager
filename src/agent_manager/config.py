@@ -213,7 +213,13 @@ def load(path: Path | None = None) -> Config:
     if not path.exists():
         _merge_links(cfg)
         return cfg
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return parse(path.read_text(encoding="utf-8"))
+
+
+def parse(text: str) -> Config:
+    """The settings in `text`, on top of the defaults."""
+    cfg = default_config()
+    raw = yaml.safe_load(text) or {}
     user = Config.model_validate({k: v for k, v in raw.items() if k != "providers"})
     providers = dict(cfg.providers)
     for name, pdata in (raw.get("providers") or {}).items():

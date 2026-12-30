@@ -81,6 +81,22 @@ def update(task_id: str, path: Path | None = None, **changes) -> Task:
         return _update(task_id, path, changes)
 
 
+def edit(task_id: str, fields: dict) -> Task:
+    """Change what the user can edit. Unlike `update`, None clears a field."""
+    allowed = {"title", "project", "priority", "deadline", "size", "tier", "agents", "notes"}
+    if extra := set(fields) - allowed:
+        raise ValueError(f"can't edit {', '.join(sorted(extra))}")
+    with store.locked():
+        tasks = load()
+        t = find(tasks, task_id)
+        if t is None:
+            raise KeyError(f"no task with id {task_id!r}")
+        new = Task.model_validate({**t.model_dump(), **fields})
+        tasks[tasks.index(t)] = new
+        save(tasks)
+    return new
+
+
 def _update(task_id: str, path: Path | None, changes: dict) -> Task:
     tasks = load(path)
     t = find(tasks, task_id)
