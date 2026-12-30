@@ -7,7 +7,6 @@ budget window (weekly quota for subscriptions, monthly USD cap for APIs).
 from __future__ import annotations
 
 import math
-import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
@@ -16,10 +15,16 @@ from pydantic import BaseModel, Field
 
 from agent_manager import store
 from agent_manager.config import Config, ProviderConfig
-from agent_manager.models import TIER_ORDER, ProviderUsage, Quality, Task, Window, now
+from agent_manager.models import TIER_ORDER, Freshness, ProviderUsage, Quality, Task, Window, now
 
 UNKNOWN_DAILY_TASKS = 5  # per agent per day when usage is unknown
 UNKNOWN_SCORE = 0.02
+EXHAUSTED = 0.995  # vendors round, so 99.5% counts as nothing left
+EPSILON = 1e-9  # so 0.1 + 0.2 still fits in 0.3
+DUE_SOON = timedelta(days=3)
+MAX_MOVE_TRIES = 60  # each try is a full plan; keeps planning fast with long task lists
+
+Moves = dict[str, tuple[str, str]]  # task id -> (agent to use, title of the task it makes room for)
 
 
 # ------------------------------------------------------------------ output models
@@ -44,10 +49,25 @@ class Assignment(BaseModel):
     model: str | None = None
     launch: str | None = None
     cost: float | None = None  # fraction of the provider window; None when usage unknown
+    cost_samples: int = 0  # clean measurements so far; below store.MIN_SAMPLES cost is a default
     when: Literal["today", "this-window"]
     urgent: bool = False
     uses_reserve: bool = False
+    confirmed: bool = False  # backed by a current reading; otherwise ask before starting
+    ready: bool = True  # False: the agent's short window is used up until `retry_at`
+    retry_at: datetime | None = None
+    in_progress: bool = False
+    session: str | None = None  # the session working on it, if it told us
     reason: str
+
+
+class NextTask(BaseModel):
+    """What to do now, or why there is nothing to do now."""
+
+    status: Literal["confirmed", "unconfirmed", "waiting", "later", "no_task"]
+    task: Assignment | None = None  # only set when it can be started now
+    message: str | None = None
+    retry_at: datetime | None = None
 
 
 class Deferred(BaseModel):
@@ -72,8 +92,10 @@ class ProviderSummary(BaseModel):
     name: str
     kind: str
     quality: str
+    freshness: str = Freshness.UNKNOWN.value
     source: str
     used: float | None = None
+    last_used: float | None = None  # measured before an unverified reset
     remaining: float | None = None
     plannable: float | None = None
     allocated: float = 0.0
@@ -90,6 +112,8 @@ class ProviderSummary(BaseModel):
 
 class Plan(BaseModel):
     generated_at: datetime = Field(default_factory=now)
+    valid_until: datetime | None = None
+    revision: str | None = None  # fingerprint of the inputs, see service.input_revision
     providers: list[ProviderSummary] = Field(default_factory=list)
     today: list[Assignment] = Field(default_factory=list)
     this_window: list[Assignment] = Field(default_factory=list)
@@ -101,13 +125,55 @@ class Plan(BaseModel):
     def next_for(
         self, provider: str | None = None, project: str | None = None
     ) -> Assignment | None:
-        for a in self.today + self.this_window:
-            if provider and a.provider != provider:
-                continue
-            if project and a.project != project:
-                continue
-            return a
-        return None
+        """The next task that can start now, if any."""
+        return self.next_step(provider, project).task
+
+    def next_step(
+        self,
+        provider: str | None = None,
+        project: str | None = None,
+        pull_forward: bool = False,
+        session: str | None = None,
+    ) -> NextTask:
+        """What can start now. Work planned for later needs an explicit `pull_forward`.
+
+        Later tasks were checked against the same caps and budgets as today's; only the daily pace
+        holds them back. With `session`, tasks that another session is working on are left out.
+        """
+
+        def mine(items: list[Assignment]) -> list[Assignment]:
+            return [
+                a
+                for a in items
+                if (not provider or a.provider == provider)
+                and (not project or a.project == project)
+                and not (session and a.session and a.session != session)
+            ]
+
+        today, later = mine(self.today), mine(self.this_window)
+        queue = today + later if pull_forward else today
+        ready = [a for a in queue if a.ready]
+        task = next((a for a in ready if a.confirmed), None) or next(iter(ready), None)
+        if task is not None:
+            return NextTask(status="confirmed" if task.confirmed else "unconfirmed", task=task)
+        if queue:
+            times = [a.retry_at for a in queue if a.retry_at is not None]
+            retry = min(times, default=None)
+            when = f"until {_clock(retry)}" if retry else "until its 5-hour window resets"
+            return NextTask(
+                status="waiting",
+                message=f"'{queue[0].title}' is next, but {queue[0].provider_name} has no quota left "
+                f"{when}.",
+                retry_at=retry,
+            )
+        who = provider or "any agent"
+        if later:
+            return NextTask(
+                status="later",
+                message=f"Nothing more is planned for {who} today. '{later[0].title}' is next; "
+                "starting it now would run ahead of the daily pace.",
+            )
+        return NextTask(status="no_task", message=f"No task is assigned to {who} right now.")
 
 
 # ------------------------------------------------------------------ budget pools
@@ -120,10 +186,9 @@ class Pool:
     usage: ProviderUsage
     window: Window | None
     plannable: float | None  # None = unknown usage
-    emergency: float
+    emergency: float  # the reserve, which urgent work may use on top of `plannable`
     days_left: float
     daily: float | None
-    hot: bool
     allocated: float = 0.0
     today: float = 0.0
     today_count: int = 0
@@ -139,20 +204,9 @@ class Pool:
         return self.window.started_at() if self.window else None
 
 
-def _model_window(usage: ProviderUsage, model: str | None) -> Window | None:
-    if not model:
-        return None
-
-    def norm(text: str) -> str:  # "gemini-4-hydrogen-high" ~ "Gemini 4 Hydrogen (High)"
-        return re.sub(r"[^a-z0-9]", "", text.lower())
-
-    m = norm(model)
-    for w in usage.windows:
-        if w.name.startswith("model:") and w.label:
-            lab = norm(w.label)
-            if m in lab or lab in m:
-                return w
-    return None
+def _hard_ceiling(cfg: ProviderConfig, config: Config) -> float:
+    """The most of a provider's window we may ever plan, for any priority. Includes the reserve."""
+    return max(0.0, (cfg.share_pct - config.week.excluded_pct) / 100)
 
 
 def _make_pool(
@@ -164,17 +218,51 @@ def _make_pool(
     at: datetime,
 ) -> Pool:
     week = config.week
-    short = usage.short_window()
-    hot = bool(short and short.used * 100 >= week.short_window_hot_pct)
     if window is None or usage.quality == Quality.UNKNOWN:
-        return Pool(name, cfg, usage, None, None, 0.0, 7.0, None, hot)
+        return Pool(name, cfg, usage, None, None, 0.0, 7.0, None)
     left = window.time_left(at)
     days_left = max(left.total_seconds() / 86400 if left is not None else 7.0, 1 / 24)
-    ceiling = cfg.share_pct / 100 - (week.reserve_pct + week.excluded_pct) / 100
-    plannable = max(0.0, ceiling - window.used)
-    emergency = max(0.0, (1 - week.excluded_pct / 100) - max(window.used, ceiling))
+    room = max(0.0, _hard_ceiling(cfg, config) - window.used)
+    plannable = max(0.0, room - week.reserve_pct / 100)
+    emergency = room - plannable
     daily = plannable / max(1, math.ceil(days_left)) if week.pacing else None
-    return Pool(name, cfg, usage, window, plannable, emergency, days_left, daily, hot)
+    return Pool(name, cfg, usage, window, plannable, emergency, days_left, daily)
+
+
+@dataclass
+class Route:
+    """One provider at one tier: every limit the model draws from. Work has to fit them all."""
+
+    pools: list[Pool]  # the provider-wide limit first; pools are shared between routes
+    short: Window | None
+    certain: bool
+    hot_pct: float
+
+    @property
+    def tightest(self) -> Pool:
+        return min(self.pools, key=lambda p: p.free() + p.emergency)
+
+    @property
+    def hot(self) -> bool:
+        return self.short is not None and self.short.used * 100 >= self.hot_pct
+
+    @property
+    def exhausted(self) -> bool:
+        return self.short is not None and self.short.used >= EXHAUSTED
+
+    @property
+    def retry_at(self) -> datetime | None:
+        return self.short.resets_at if self.short and self.exhausted else None
+
+    def fits(self, cost: float, with_reserve: bool = False) -> bool:
+        return all(
+            p.allocated + cost
+            <= (p.plannable or 0.0) + (p.emergency if with_reserve else 0.0) + EPSILON
+            for p in self.pools
+        )
+
+    def in_pace(self, cost: float) -> bool:
+        return all(p.daily is None or p.today + cost <= p.daily for p in self.pools)
 
 
 class _Pools:
@@ -184,24 +272,17 @@ class _Pools:
         self.at = at
         self._pools: dict[tuple[str, str], Pool] = {}
 
-    def get(self, provider: str, tier: str) -> Pool:
+    def route(self, provider: str, tier: str) -> Route:
         cfg = self.config.providers[provider]
         usage = self.usages.get(provider) or ProviderUsage(provider=provider, kind=cfg.kind)
-        # A shared weekly/monthly limit governs when there is one; per-model entries (Antigravity)
-        # are short windows and only bound the plan when nothing longer is known.
-        has_long = any(
-            w.name in ("weekly", "monthly") or w.name.startswith("weekly:") for w in usage.windows
-        )
-        window = (None if has_long else _model_window(usage, cfg.models.get(tier))) or (
-            usage.budget_window()
-        )
-        key = (provider, window.name if window else "unknown")
-        if key not in self._pools:
-            self._pools[key] = _make_pool(provider, cfg, usage, window, self.config, self.at)
-        return self._pools[key]
-
-    def all(self) -> list[Pool]:
-        return list(self._pools.values())
+        limits = usage.limits_for(cfg.models.get(tier))
+        pools = []
+        for window in limits.long or [None]:
+            key = (provider, window.name if window else "unknown")
+            if key not in self._pools:
+                self._pools[key] = _make_pool(provider, cfg, usage, window, self.config, self.at)
+            pools.append(self._pools[key])
+        return Route(pools, limits.short, limits.certain, self.config.week.short_window_hot_pct)
 
 
 # ------------------------------------------------------------------ helpers
@@ -216,7 +297,7 @@ def task_cost(
     calibrated: bool = True,
 ) -> float:
     mult = config.costs.tier_multiplier.get(tier, 1.0)
-    calib = store.calibration_factor(provider, task.size) if calibrated else 1.0
+    calib = store.calibration(provider, task.size)[0] if calibrated else 1.0
     if cfg.kind == "api":
         usd = config.costs.api_usd.get(task.size, 2.0) * mult
         budget = cfg.monthly_budget_usd or 0
@@ -235,14 +316,22 @@ def urgency_class(task: Task, at: datetime) -> int:
         return 2
     if dl < at:
         return 0
-    if dl - at <= timedelta(days=3):
+    if dl - at <= DUE_SOON:
         return 1
     return 2
 
 
 def _fmt_deadline(task: Task) -> str | None:
     dl = task.deadline_dt()
-    return dl.astimezone().strftime("%a %d %b %H:%M") if dl else None
+    if dl is None:
+        return None
+    if not isinstance(task.deadline, datetime):
+        return dl.strftime("%a %d %b") + " (end of day)"
+    return dl.astimezone().strftime("%a %d %b %H:%M")
+
+
+def _clock(at: datetime) -> str:
+    return at.astimezone().strftime("%a %H:%M")
 
 
 def _sort_key(task: Task, config: Config, at: datetime) -> tuple:
@@ -260,8 +349,12 @@ def _sort_key(task: Task, config: Config, at: datetime) -> tuple:
     )
 
 
-def _candidates(task: Task, config: Config) -> list[str]:
+def _candidates(task: Task, config: Config, moves: Moves | None = None) -> list[str]:
     enabled = list(config.enabled_providers())
+    if moves and task.id in moves:
+        return [moves[task.id][0]]
+    if task.status == "doing" and task.agent in enabled:
+        return [task.agent]  # work in progress stays where it is
     if task.agents:
         return [a for a in task.agents if a in enabled]
     preferred = [a for a in config.project(task.project).preferred_agents if a in enabled]
@@ -274,15 +367,78 @@ def _candidates(task: Task, config: Config) -> list[str]:
 def make_plan(
     config: Config, usages: list[ProviderUsage], tasks: list[Task], at: datetime | None = None
 ) -> Plan:
+    """Plan in priority order, then see if moving one flexible task lets a deferred one in.
+
+    A move is only made when no task that already had a place ends up worse off.
+    """
     at = at or now()
+    plan = _plan_in_order(config, usages, tasks, at, {})
+    by_id = {t.id: t for t in tasks}
+    moves: Moves = {}
+    tries = 0
+    stuck: set[str] = set()
+    while waiting := next((d for d in plan.deferred if d.task_id not in stuck), None):
+        stuck.add(waiting.task_id)  # look at each deferred task once
+        wanted = _candidates(by_id[waiting.task_id], config)
+        options = [
+            (a.task_id, agent)
+            for a in reversed(plan.today + plan.this_window)  # least important first
+            if a.provider in wanted and a.task_id not in moves and not a.in_progress
+            for agent in _candidates(by_id[a.task_id], config)
+            if agent != a.provider
+        ]
+        for task_id, agent in options:
+            if tries >= MAX_MOVE_TRIES:
+                return plan
+            tries += 1
+            trial_moves = {**moves, task_id: (agent, waiting.title)}
+            trial = _plan_in_order(config, usages, tasks, at, trial_moves)
+            placed = {a.task_id for a in trial.today + trial.this_window}
+            if waiting.task_id in placed and not any(c.worse for c in changes(plan, trial)):
+                plan, moves = trial, trial_moves
+                break
+    return plan
+
+
+@dataclass(frozen=True)
+class Change:
+    task_id: str
+    title: str
+    effect: str
+    worse: bool  # the task loses its place, not just its agent
+
+
+def changes(before: Plan, after: Plan) -> list[Change]:
+    """What happens to the tasks placed in `before` when `after` replaces it."""
+    then = {a.task_id: a for a in after.today + after.this_window}
+    out = []
+    for old in before.today + before.this_window:
+        new = then.get(old.task_id)
+        if new is None:
+            worse, effect = True, "no longer fits before the reset"
+        elif old.when == "today" and new.when != "today":
+            worse, effect = True, "moves from today to later"
+        elif new.uses_reserve and not old.uses_reserve:
+            worse, effect = True, f"has to use the {new.provider_name} reserve"
+        elif old.ready and not new.ready:
+            worse, effect = True, f"has to wait for {new.provider_name}'s 5-hour window"
+        elif old.confirmed and not new.confirmed:
+            worse, effect = True, f"moves to {new.provider_name}, whose quota isn't confirmed"
+        elif new.provider != old.provider:
+            worse, effect = False, f"moves from {old.provider_name} to {new.provider_name}"
+        else:
+            continue
+        out.append(Change(old.task_id, old.title, effect, worse))
+    return out
+
+
+def _plan_in_order(
+    config: Config, usages: list[ProviderUsage], tasks: list[Task], at: datetime, moves: Moves
+) -> Plan:
     plan = Plan(generated_at=at)
-    by_name = {u.provider: u for u in usages}
+    by_name = {u.provider: u.as_of(at) for u in usages}
     pools = _Pools(config, by_name, at)
     planned_project_spend: dict[tuple[str, str], float] = {}
-
-    for name in config.enabled_providers():
-        for tier in ("high", "mid", "low"):
-            pools.get(name, tier)
 
     open_tasks: list[Task] = []
     for t in tasks:
@@ -299,53 +455,70 @@ def make_plan(
         eff = effective_priority(task, config)
         urgent = (urgency_class(task, at) <= 1 and eff <= 1) or eff == 0
         reasons: list[str] = []
-        best: tuple[float, Pool, float, bool] | None = None
-        candidates = _candidates(task, config)
+        best: tuple[float, Route, float, bool] | None = None
+        candidates = _candidates(task, config, moves)
         if not candidates:
             reasons.append("none of the task's agents are enabled")
         preferred = config.project(task.project).preferred_agents
         for prov in candidates:
             cfg = config.providers[prov]
-            pool = pools.get(prov, task.tier)
-            if not pool.known:
-                score = UNKNOWN_SCORE * (1.5 if prov in preferred else 1.0)
-                if best is None or score > best[0]:
-                    best = (score, pool, 0.0, False)
+            route = pools.route(prov, task.tier)
+            pool = route.tightest
+            if _hard_ceiling(cfg, config) <= 0:
+                reasons.append(f"{prov}: its share of planned work is 0%")
                 continue
             cost = task_cost(task, task.tier, prov, cfg, config)
             cap = config.project(task.project).cap_pct
             if cap is not None:
+                # Needs no usage reading: our own ledger and this plan are enough.
                 key = (task.project, prov)
-                spent = store.project_spend(task.project, prov, pool.window_start())
+                since = pool.window_start() or at - timedelta(days=7)
+                spent = store.project_spend(task.project, prov, since)
                 spent += planned_project_spend.get(key, 0.0)
-                if spent + cost > cap / 100:
+                if cap <= 0 or spent + cost > cap / 100 + EPSILON:
                     reasons.append(
                         f"{prov}: project cap {cap:.0f}% reached ({spent * 100:.0f}% used/planned)"
                     )
                     continue
+            if not pool.known:
+                score = UNKNOWN_SCORE * (1.5 if prov in preferred else 1.0)
+                score *= 0.001 if route.exhausted else 1.0
+                if best is None or score > best[0]:
+                    best = (score, route, cost, False)
+                continue
             uses_reserve = False
-            if pool.allocated + cost > pool.plannable:
-                if urgent and pool.allocated + cost <= pool.plannable + pool.emergency:
+            if not route.fits(cost):
+                if urgent and route.fits(cost, with_reserve=True):
                     uses_reserve = True
                 else:
                     reasons.append(
                         f"{prov}: needs {cost * 100:.0f}%, only {max(0.0, pool.free()) * 100:.0f}%"
-                        " plannable before reset"
+                        f" plannable before {_which(pool, route)}reset"
                     )
                     continue
             free_after = pool.plannable - pool.allocated - cost
             score = max(free_after, 0.001) / max(pool.days_left, 0.25)
             if prov in preferred:
                 score *= 1.5
-            if pool.hot:
+            if route.exhausted:
+                score *= 0.001  # any agent that can start now is better
+            elif route.hot:
                 score *= 0.5
             if uses_reserve:
                 score *= 0.1
             if best is None or score > best[0]:
-                best = (score, pool, cost, uses_reserve)
+                best = (score, route, cost, uses_reserve)
 
         if best is None:
-            at_risk = urgency_class(task, at) <= 1
+            deadline = task.deadline_dt()
+            resets = [
+                w.resets_at
+                for p in candidates
+                if (w := pools.route(p, task.tier).tightest.window) is not None
+                and w.resets_at is not None
+            ]
+            too_late = bool(deadline and resets and min(resets) >= deadline)
+            at_risk = urgency_class(task, at) <= 1 or too_late
             plan.deferred.append(
                 Deferred(
                     task_id=task.id,
@@ -358,36 +531,42 @@ def make_plan(
                 )
             )
             if at_risk:
+                hint = ""
+                if resets:
+                    late = ", after the deadline" if too_late else ""
+                    hint = f". The next reset is {_clock(min(resets))}{late}"
                 plan.alerts.append(
                     Alert(
                         level="critical",
                         kind="deadline-at-risk",
-                        message=f"'{task.title}' is due {_fmt_deadline(task)} but no agent has budget "
-                        f"for it: {'; '.join(reasons) or 'no agent available'}",
+                        message=f"'{task.title}' {_due(task, at)} but no agent can take it: "
+                        f"{'; '.join(reasons) or 'no agent available'}{hint}",
                     )
                 )
             continue
 
-        _, pool, cost, uses_reserve = best
+        _, route, cost, uses_reserve = best
+        pool = route.tightest
         cfg = config.providers[pool.provider]
         model = cfg.models.get(task.tier)
+        key = (task.project, pool.provider)
+        planned_project_spend[key] = planned_project_spend.get(key, 0.0) + cost
+        paced = route.in_pace(cost)
         if pool.known:
-            pool.allocated += cost
-            key = (task.project, pool.provider)
-            planned_project_spend[key] = planned_project_spend.get(key, 0.0) + cost
+            for p in route.pools:
+                p.allocated += cost
 
         # Daily pacing: urgent / in-progress work is always today.
         if urgent or task.status == "doing":
             when = "today"
         elif pool.known:
-            when = (
-                "today" if pool.daily is None or pool.today + cost <= pool.daily else "this-window"
-            )
+            when = "today" if paced else "this-window"
         else:
             when = "today" if pool.today_count < UNKNOWN_DAILY_TASKS else "this-window"
         if when == "today":
-            pool.today += cost
-            pool.today_count += 1
+            for p in route.pools:
+                p.today += cost
+                p.today_count += 1
 
         reason_bits = []
         if urgency_class(task, at) == 0:
@@ -401,8 +580,20 @@ def make_plan(
             )
         else:
             reason_bits.append(f"{pool.provider} usage unknown: ordered by priority only")
-        if pool.hot:
+        if route.exhausted:
+            until = f"until {_clock(route.retry_at)}" if route.retry_at else "for now"
+            reason_bits.append(f"5h window is used up {until}")
+        elif route.hot:
             reason_bits.append("5h window is hot: start after it cools")
+        confirmed = pool.usage.confirmed(at)
+        if not confirmed and pool.known:
+            reason_bits.append(f"quota not confirmed: {_doubt(pool.usage, at)}")
+
+        if not route.certain and pool.known:
+            reason_bits.append(f"can't tell which limit covers '{model}', so using the fullest one")
+
+        if task.id in moves:
+            reason_bits.append(f"placed here to make room for '{moves[task.id][1]}'")
 
         a = Assignment(
             task_id=task.id,
@@ -417,9 +608,15 @@ def make_plan(
             model=model,
             launch=cfg.launch.format(model=model) if cfg.launch and model else None,
             cost=cost if pool.known else None,
+            cost_samples=store.calibration(pool.provider, task.size)[1],
             when=when,
             urgent=urgent,
             uses_reserve=uses_reserve,
+            confirmed=confirmed,
+            ready=not route.exhausted,
+            retry_at=route.retry_at,
+            in_progress=task.status == "doing",
+            session=task.session,
             reason=", ".join(reason_bits),
         )
         (plan.today if when == "today" else plan.this_window).append(a)
@@ -432,10 +629,78 @@ def make_plan(
                 )
             )
 
+    _deadline_alerts(plan, config, tasks, at)
     _summaries(plan, pools, config, at)
     _window_alerts(plan, pools, config, at)
     _sort_alerts(plan)
     return plan
+
+
+def _which(pool: Pool, route: Route) -> str:
+    """Name the limit in the way when it isn't the provider-wide one."""
+    if pool is route.pools[0] or not pool.window:
+        return ""
+    return f"the {pool.window.label or pool.window.name} "
+
+
+def _due(task: Task, at: datetime) -> str:
+    verb = "was due" if urgency_class(task, at) == 0 else "is due"
+    return f"{verb} {_fmt_deadline(task)}"
+
+
+def _deadline_alerts(plan: Plan, config: Config, tasks: list[Task], at: datetime) -> None:
+    """Deadlines in trouble although the task has budget, or because nobody is working on it.
+
+    Tasks no agent can take get their alert while planning.
+    """
+    placed = {a.task_id: a for a in plan.today + plan.this_window}
+    for task in tasks:
+        deadline = task.deadline_dt()
+        if deadline is None or task.status == "done":
+            continue
+        urgency = urgency_class(task, at)
+        level, problem = None, ""
+        a = placed.get(task.id)
+        if a is not None:
+            if a.retry_at is not None and a.retry_at >= deadline and urgency > 0:
+                level = "critical"
+                problem = f"but {a.provider_name} has no quota left until {_clock(a.retry_at)}"
+            elif a.when == "this-window" and urgency <= 1:
+                level = "critical" if urgency == 0 else "warning"
+                problem = "but is planned for later. Raise its priority or start it now"
+            elif urgency == 0:
+                level, problem = "warning", "and is planned for today"
+        elif urgency <= 1 and task.status == "blocked":
+            level, problem = "critical" if urgency == 0 else "warning", "and is blocked"
+        elif urgency <= 1 and config.project(task.project).paused:
+            level = "critical" if urgency == 0 else "warning"
+            problem = f"but project '{task.project}' is paused"
+        if level is not None:
+            plan.alerts.append(
+                Alert(
+                    level=level,
+                    kind="overdue" if urgency == 0 else "deadline-at-risk",
+                    message=f"'{task.title}' {_due(task, at)} {problem}.",
+                )
+            )
+
+
+def fmt_age(age: timedelta) -> str:
+    minutes = max(0, int(age.total_seconds() // 60))
+    if minutes < 60:
+        return f"{minutes} min"
+    return f"{minutes // 60}h" if minutes < 48 * 60 else f"{minutes // 1440} days"
+
+
+def _doubt(usage: ProviderUsage, at: datetime) -> str:
+    """Why a known reading can't be relied on, in the user's words."""
+    age = fmt_age(at - usage.fetched_at)
+    fresh = usage.freshness(at)
+    if fresh == Freshness.RESET_UNVERIFIED:
+        return f"window reset since the last reading {age} ago"
+    if fresh == Freshness.STALE:
+        return f"last reading was {age} ago"
+    return "estimated from local logs"
 
 
 def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
@@ -443,10 +708,10 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
     for name in config.enabled_providers():
         cfg = config.providers[name]
         usage = pools.usages.get(name) or ProviderUsage(provider=name, kind=cfg.kind)
-        main = pools.get(name, "mid")
-        allocated = sum(p.allocated for p in pools.all() if p.provider == name)
+        route = pools.route(name, "mid")
+        main = route.pools[0]
         w = main.window
-        short = usage.short_window()
+        short = route.short
         pace = None
         if w is not None:
             el = w.elapsed_fraction(at)
@@ -458,8 +723,10 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
             notes = list(usage.errors[:2])
         else:
             notes = []
-        if usage.details.get("stale_minutes") is not None:
-            notes.append(f"last live reading {usage.details['stale_minutes']} min ago")
+        fresh = usage.freshness(at)
+        if fresh in (Freshness.STALE, Freshness.RESET_UNVERIFIED):
+            notes.append(_doubt(usage, at))
+            notes += [e for e in usage.errors[:1] if e not in notes]
         if usage.details.get("note"):
             notes.append(str(usage.details["note"]))
         plan.providers.append(
@@ -468,11 +735,13 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
                 name=cfg.display_name or name,
                 kind=cfg.kind,
                 quality=usage.quality.value,
+                freshness=fresh.value,
                 source=usage.source,
                 used=w.used if w else None,
+                last_used=w.last_used if w else None,
                 remaining=w.remaining if w else None,
                 plannable=main.plannable,
-                allocated=allocated,
+                allocated=main.allocated,
                 resets_at=w.resets_at if w else None,
                 days_left=main.days_left if w else None,
                 short_used=short.used if short else None,
@@ -508,6 +777,15 @@ def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> N
                 )
             )
             continue
+        if s.freshness in (Freshness.STALE.value, Freshness.RESET_UNVERIFIED.value):
+            plan.alerts.append(
+                Alert(
+                    level="warning",
+                    kind="usage-unconfirmed",
+                    message=f"{s.name}: {_doubt(pools.usages[s.provider], at)}. "
+                    "Its tasks are suggestions until a new reading succeeds.",
+                )
+            )
         if s.short_used is not None and s.short_used * 100 >= week.short_window_hot_pct:
             when = s.short_resets_at.astimezone().strftime("%H:%M") if s.short_resets_at else "soon"
             plan.alerts.append(
@@ -526,7 +804,8 @@ def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> N
                     message=f"{s.name}: {s.used * 100:.0f}% used, {s.pace:.1f}x faster than an even pace.",
                 )
             )
-        if s.plannable is not None and s.resets_at is not None:
+        current = s.freshness == Freshness.CURRENT.value
+        if current and s.plannable is not None and s.resets_at is not None:
             hours_left = (s.resets_at - at).total_seconds() / 3600
             leftover = s.plannable - s.allocated
             if hours_left <= week.use_it_or_lose_it_hours and leftover >= 0.15:

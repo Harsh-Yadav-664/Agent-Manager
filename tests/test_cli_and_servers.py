@@ -2,16 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 import urllib.error
 import urllib.request
-from http.server import ThreadingHTTPServer
 
 import pytest
 from typer.testing import CliRunner
 
 from agent_manager import paths, store, tasks
 from agent_manager.cli import app, parse_when
+from tests.conftest import request
 
 runner = CliRunner()
 
@@ -72,39 +71,15 @@ def test_hook_install_chains_existing_statusline(isolated_home):
     assert json.loads(settings.read_text())["statusLine"]["command"] == "echo mine"
 
 
-@pytest.fixture
-def dashboard_url():
-    from agent_manager.dashboard import Handler
-
-    paths.ensure_home()
-    httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    t = threading.Thread(target=httpd.serve_forever, daemon=True)
-    t.start()
-    yield f"http://127.0.0.1:{httpd.server_address[1]}"
-    httpd.shutdown()
-
-
-def _req(url, body=None, header=True):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(url, data=data, method="POST" if data else "GET")
-    req.add_header("Content-Type", "application/json")
-    if header:
-        req.add_header("X-AGM", "1")
-    with urllib.request.urlopen(req, timeout=60) as r:
-        return r.status, json.loads(r.read() or b"null") if "json" in r.headers[
-            "Content-Type"
-        ] else r.read()
-
-
 def test_dashboard_endpoints(dashboard_url):
-    status, html = _req(dashboard_url + "/")
+    status, html = request(dashboard_url + "/")
     assert status == 200 and b"Agent Manager" in html
-    status, plan = _req(dashboard_url + "/api/tasks", {"title": "From UI", "priority": "P1"})
+    status, plan = request(dashboard_url + "/api/tasks", {"title": "From UI", "priority": "P1"})
     assert status == 200 and any(
         a["title"] == "From UI" for a in plan["today"] + plan["this_window"]
     )
     with pytest.raises(urllib.error.HTTPError) as err:
-        _req(dashboard_url + "/api/refresh", {}, header=False)
+        request(dashboard_url + "/api/refresh", {}, header=False)
     assert err.value.code == 403
 
 
@@ -133,6 +108,103 @@ def test_windows_task_xml_catches_up_and_runs_on_battery():
     assert s.find("t:StartWhenAvailable", ns).text == "true"
     assert s.find("t:DisallowStartIfOnBatteries", ns).text == "false"
     assert root.find(".//t:StartBoundary", ns).text.endswith("T09:05:00")
+
+
+# ------------------------------------------------------------------ schedule health (R07)
+
+STATUS = {
+    "state": "Ready",
+    "result": 0,
+    "missed": 0,
+    "last": "2026-12-08T08:24:00.0000000Z",
+    "next": "2026-12-09T03:30:00.0000000Z",
+}
+
+
+@pytest.mark.parametrize(
+    ("change", "state", "says"),
+    [
+        ({}, "ok", "is on"),
+        ({"state": "Running", "result": 267009}, "ok", "is on"),
+        ({"state": "Disabled", "missed": 20}, "disabled", "turned off"),
+        ({"result": 1}, "failing", "code 1"),
+        ({"missed": 3}, "failing", "missed 3"),
+        ({"error": "ObjectNotFound", "message": "no such task"}, "missing", "No daily refresh"),
+        ({"error": "PermissionDenied", "message": "Access denied"}, "unknown", "Access denied"),
+    ],
+)
+def test_windows_schedule_states(change, state, says):
+    from agent_manager.integrations import parse_windows_status
+
+    health = parse_windows_status({**STATUS, **change})
+    assert health.state == state and says in health.message
+
+
+def test_schedule_that_never_ran_has_no_last_run():
+    from agent_manager.integrations import parse_windows_status
+
+    old = {**STATUS, "result": 267011, "last": "1999-11-30T00:00:00Z"}
+    assert parse_windows_status(old).last_run is None
+
+
+@pytest.mark.parametrize(
+    ("code", "stdout", "stderr", "state"),
+    [
+        (0, "0 9 * * * agm plan --quiet  # AgentManagerDailyPlan\n", "", "ok"),
+        (0, "# 0 9 * * * agm plan --quiet  # AgentManagerDailyPlan\n", "", "disabled"),
+        (1, "", "no crontab for me", "missing"),
+        (1, "", "you are not allowed to use this program", "unknown"),
+    ],
+)
+def test_crontab_schedule_states(code, stdout, stderr, state):
+    import subprocess
+
+    from agent_manager.integrations import parse_crontab
+
+    assert parse_crontab(subprocess.CompletedProcess([], code, stdout, stderr)).state == state
+
+
+def test_only_an_explicit_request_enables_the_schedule(monkeypatch, dashboard_url):
+    import subprocess
+
+    from agent_manager import integrations
+
+    calls, task = [], {**STATUS, "state": "Disabled"}
+
+    def scheduler(argv):
+        calls.append(argv[0])
+        if argv[0] == "schtasks":
+            assert argv[1:] == ["/Change", "/TN", "AgentManagerDailyPlan", "/ENABLE"]
+            task["state"] = "Ready"
+        return subprocess.CompletedProcess(argv, 0, json.dumps(task), "")
+
+    monkeypatch.setattr(integrations.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(integrations, "_run_scheduler", scheduler)
+    assert "agm schedule enable" in _invoke("schedule", "status").output
+    assert request(dashboard_url + "/api/health")[1]["schedule"]["state"] == "disabled"
+    _invoke("plan", "--quiet")
+    assert "schtasks" not in calls
+    assert request(dashboard_url + "/api/schedule/enable", {})[1]["state"] == "ok"
+    assert calls.count("schtasks") == 1
+
+
+def test_unreadable_scheduler_is_reported_not_raised():
+    res = _invoke("schedule", "status")  # conftest closes the door to the real scheduler
+    assert "can't be read" in res.output
+
+
+def test_scheduled_and_manual_refreshes_are_recorded_apart(monkeypatch):
+    from agent_manager import service
+
+    _invoke("plan", "--quiet")  # no provider is readable in tests
+    log = store.read_json(paths.refresh_log())
+    assert "no live reading" in log["schedule"]["last_error"] and "manual" not in log
+    assert log["schedule"]["last_success"]  # the plan itself was published
+
+    paths.tasks_file().write_text("tasks: [oops: {", encoding="utf-8")
+    with pytest.raises(service.PlanUnavailable):
+        service.refresh_plan()
+    assert "can't build a plan" in store.read_json(paths.refresh_log())["manual"]["last_error"]
 
 
 def test_mcp_config_keeps_toml_header():
@@ -227,13 +299,13 @@ def test_dashboard_agent_endpoints(dashboard_url, monkeypatch):
         "run_headless",
         lambda agent, model, prompt: launcher.RunResult(agent, True, "done: " + prompt, 0.1, "x"),
     )
-    status, route = _req(dashboard_url + "/api/route", {"prompt": "hi", "tier": "low"})
+    status, route = request(dashboard_url + "/api/route", {"prompt": "hi", "tier": "low"})
     assert status == 200 and route["agent"] == "claude"
-    status, out = _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"})
+    status, out = request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"})
     assert out["output"] == "done: hi"
     with pytest.raises(urllib.error.HTTPError) as err:
-        _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"}, header=False)
+        request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "claude"}, header=False)
     assert err.value.code == 403
     with pytest.raises(urllib.error.HTTPError) as err:
-        _req(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "bash"})
+        request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "bash"})
     assert err.value.code == 400

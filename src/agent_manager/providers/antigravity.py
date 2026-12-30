@@ -248,8 +248,6 @@ def _window_from_group(label: str, item: dict[str, Any], at: datetime) -> Window
         resets = parse_time(item.get(key))
         if resets:
             break
-    if resets is not None and resets <= at:
-        used, resets = 0.0, None
     low = label.lower().replace(" ", "")
     if "week" in low:
         prefix = "weekly:"
@@ -257,7 +255,7 @@ def _window_from_group(label: str, item: dict[str, Any], at: datetime) -> Window
         prefix = "5h:"
     else:
         prefix = "model:"
-    return Window(name=prefix + label, used=used, resets_at=resets, label=label)
+    return Window(name=prefix + label, used=used, resets_at=resets, label=label).rolled(at)
 
 
 WINDOW_KINDS = {"weekly": ("weekly:", WEEK), "5h": ("5h:", FIVE_HOURS)}
@@ -324,8 +322,6 @@ def parse_quota_groups(data: Any, at: datetime) -> list[Window]:
             if used is None:
                 # proto3 drops zero values: a reset time without a fraction means exhausted.
                 used = 1.0 if resets else 0.0
-            if resets is not None and resets <= at:
-                used, resets = 0.0, None
             windows.append(
                 Window(
                     name=prefix + gname,
@@ -333,7 +329,7 @@ def parse_quota_groups(data: Any, at: datetime) -> list[Window]:
                     resets_at=resets,
                     length_seconds=length,
                     label=f"{gname} · {'weekly' if kind == 'weekly' else '5-hour'}",
-                )
+                ).rolled(at)
             )
     return windows
 
@@ -379,6 +375,14 @@ def has_weekly(usage: ProviderUsage) -> bool:
     return any(w.name == "weekly" or w.name.startswith("weekly:") for w in usage.windows)
 
 
+def _agy_error(data: Any) -> str | None:
+    """agy's own reason for failing, without the sign-in link it adds (that link is private)."""
+    if not isinstance(data, dict) or not data.get("error"):
+        return None
+    first = str(data["error"]).strip().splitlines()[0]
+    return re.sub(r"https?://\S+", "", first).strip()[:200] or None
+
+
 def from_agy_cli(at: datetime) -> ProviderUsage | None:
     """Official `agy -p /usage`: a local command (0 tokens) that works with the app closed."""
     if not cli_probes_enabled():
@@ -407,6 +411,9 @@ def from_agy_cli(at: datetime) -> ProviderUsage | None:
             continue
     if data is None:
         raise RuntimeError(f"agy /usage gave no JSON (exit {out.returncode})")
+    reason = _agy_error(data)
+    if reason:
+        raise RuntimeError(f"Antigravity says: {reason}")
     windows = parse_agy_usage(data, at)
     if not windows:
         raise RuntimeError("agy /usage JSON had no quota entries")

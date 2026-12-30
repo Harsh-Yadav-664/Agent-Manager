@@ -142,7 +142,7 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 | `agm dashboard` | Local web UI |
 | `agm ask "..." [--tier low] [--run \| --open]` | Route a one-off prompt to the best agent; run it read-only or open a session |
 | `agm open <agent> [--task ID]` | Open an agent in a new terminal (in the task's repo) |
-| `agm next [-a codex]` | Next task for an agent |
+| `agm next [-a codex] [--later]` | Next task that can start now; `--later` also offers work planned for later |
 | `agm start / done / block <id>` | Update a task (learns its real cost) |
 | `agm usage [set/clear]` | Show or enter usage |
 | `agm doctor` | Check every data source and how to fix it |
@@ -150,6 +150,7 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 | `agm hook install claude` | Claude Code status line hook (keeps your existing one) |
 | `agm mcp` / `agm mcp config` | Run the MCP server / print client config |
 | `agm schedule install --at HH:MM` | Daily refresh (Task Scheduler on Windows, cron elsewhere) |
+| `agm schedule status` / `enable` | Is the daily refresh working / turn it back on |
 
 ## How it compares
 

@@ -8,9 +8,14 @@ import shlex
 import shutil
 import subprocess
 import sys
+from datetime import datetime
 from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel
 
 from agent_manager import paths, store
+from agent_manager.providers._util import cli_probes_enabled, parse_time
 from agent_manager.providers.claude import claude_dir
 
 CHAIN_FILE = "claude_statusline_chain.json"
@@ -90,7 +95,8 @@ def link_block(project: str) -> str:
 
 This repo's work is scheduled by Agent Manager across Claude, Codex and Antigravity.
 Before starting, read `.agent-manager/PLAN.md` (project: `{project}`) or call the MCP tool
-`get_next_task`. Only work on tasks assigned to you, at the stated model tier.
+`get_next_task`. Claim it with `report_progress` (`doing`) before you start, and leave tasks
+that are already taken alone. Only work on tasks assigned to you, at the stated model tier.
 When you finish or get blocked, call `report_progress` (or run `agm done <task-id>`),
 and update `STATUS.md` (done / next / blockers).
 {LINK_END}
@@ -176,6 +182,102 @@ def install_schedule(time_hhmm: str = "09:00") -> str:
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.strip())
     return f"crontab: daily at {time_hhmm}"
+
+
+PS_STATUS = f"""
+$ErrorActionPreference = 'Stop'
+try {{
+  $t = Get-ScheduledTask -TaskName '{TASK_NAME}'
+  $i = $t | Get-ScheduledTaskInfo
+  $f = {{ param($d) if ($d) {{ $d.ToUniversalTime().ToString('o') }} }}
+  @{{ state = [string]$t.State; result = $i.LastTaskResult; missed = $i.NumberOfMissedRuns
+     last = (& $f $i.LastRunTime); next = (& $f $i.NextRunTime) }} | ConvertTo-Json -Compress
+}} catch {{
+  @{{ error = [string]$_.CategoryInfo.Category; message = $_.Exception.Message }} | ConvertTo-Json -Compress
+}}
+"""
+NEVER_RAN = 267011  # SCHED_S_TASK_HAS_NOT_RUN
+RUNNING = 267009  # SCHED_S_TASK_RUNNING
+
+
+class ScheduleHealth(BaseModel):
+    """What the operating system says about the daily job. `None` means it doesn't say."""
+
+    state: Literal["ok", "failing", "disabled", "missing", "unknown"]
+    message: str
+    last_run: datetime | None = None
+    next_run: datetime | None = None
+    missed_runs: int | None = None
+
+
+def _run_scheduler(argv: list[str]) -> subprocess.CompletedProcess[str]:
+    """The only door to the OS scheduler for status and enable, so tests can close it."""
+    if not cli_probes_enabled():
+        raise OSError("scheduler access is switched off (AGM_DISABLE_CLI_PROBES)")
+    return subprocess.run(
+        argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL, check=False
+    )
+
+
+def schedule_health() -> ScheduleHealth:
+    """Read-only. Never installs, enables or changes anything."""
+    windows = platform.system() == "Windows"
+    argv = ["powershell", "-NoProfile", "-NonInteractive", "-Command", PS_STATUS]
+    try:
+        out = _run_scheduler(argv if windows else ["crontab", "-l"])
+        return parse_windows_status(json.loads(out.stdout)) if windows else parse_crontab(out)
+    except (OSError, subprocess.SubprocessError, ValueError) as exc:
+        return ScheduleHealth(state="unknown", message=f"The scheduler can't be read: {exc}")
+
+
+def parse_windows_status(data: dict) -> ScheduleHealth:
+    if data.get("error") == "ObjectNotFound":
+        return ScheduleHealth(state="missing", message="No daily refresh is installed.")
+    if data.get("error"):
+        return ScheduleHealth(
+            state="unknown", message=f"The scheduler can't be read: {data.get('message')}"
+        )
+    result, missed = data.get("result"), data.get("missed")
+    last = None if result == NEVER_RAN else parse_time(data.get("last"))
+    facts = {"last_run": last, "next_run": parse_time(data.get("next")), "missed_runs": missed}
+    if data.get("state") == "Disabled":
+        facts["next_run"] = None  # Windows still lists one, but it won't happen
+        return ScheduleHealth(state="disabled", message="The daily refresh is turned off.", **facts)
+    if result not in (0, NEVER_RAN, RUNNING):
+        return ScheduleHealth(
+            state="failing", message=f"The last daily refresh failed (code {result}).", **facts
+        )
+    if missed:
+        return ScheduleHealth(
+            state="failing", message=f"The daily refresh missed {missed} run(s).", **facts
+        )
+    return ScheduleHealth(state="ok", message="The daily refresh is on.", **facts)
+
+
+def parse_crontab(out: subprocess.CompletedProcess[str]) -> ScheduleHealth:
+    if out.returncode != 0 and "no crontab" not in out.stderr.lower():
+        return ScheduleHealth(
+            state="unknown", message=f"The scheduler can't be read: {out.stderr.strip()}"
+        )
+    lines = [ln.strip() for ln in out.stdout.splitlines() if TASK_NAME in ln]
+    if not lines:
+        return ScheduleHealth(state="missing", message="No daily refresh is installed.")
+    if all(ln.startswith("#") for ln in lines):
+        return ScheduleHealth(state="disabled", message="The daily refresh is turned off.")
+    return ScheduleHealth(state="ok", message="The daily refresh is on.")
+
+
+def enable_schedule() -> ScheduleHealth:
+    """Turn an installed but disabled job back on. Only ever called on the user's request."""
+    health = schedule_health()
+    if health.state != "disabled":
+        return health
+    if platform.system() != "Windows":
+        raise RuntimeError("Uncomment the Agent Manager line with `crontab -e`.")
+    out = _run_scheduler(["schtasks", "/Change", "/TN", TASK_NAME, "/ENABLE"])
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr.strip() or out.stdout.strip())
+    return schedule_health()
 
 
 def windows_task_xml(hour: int, minute: int) -> str:

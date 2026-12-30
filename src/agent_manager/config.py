@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
 
 from agent_manager import paths
 from agent_manager.models import ProviderKind
+
+Percent = Annotated[float, Field(ge=0, le=100)]
+Amount = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
 class ProviderConfig(BaseModel):
@@ -25,10 +28,10 @@ class ProviderConfig(BaseModel):
     use_cli: bool = True  # read usage from the vendor CLI (claude/agy /usage) when apps are closed
     capacity_tokens_weekly: float | None = None  # calibrated automatically
     # api-only
-    monthly_budget_usd: float | None = None
+    monthly_budget_usd: Amount | None = None
     admin_key_env: str | None = None
     # planning
-    share_pct: float = 100.0  # share of this provider's budget the planner may use
+    share_pct: Percent = 100.0  # hard limit: the planner never goes above it, even for P0
 
     @field_validator("models")
     @classmethod
@@ -37,15 +40,15 @@ class ProviderConfig(BaseModel):
 
 
 class WeekConfig(BaseModel):
-    reserve_pct: float = 10.0  # kept free for unplanned work
-    excluded_pct: float = 0.0  # never planned (chat, experiments, ...)
+    reserve_pct: Percent = 10.0  # kept free for unplanned work; urgent tasks may use it
+    excluded_pct: Percent = 0.0  # never planned (chat, experiments, ...)
     pacing: bool = True  # spread budget evenly across the days left
-    use_it_or_lose_it_hours: float = 36.0
-    short_window_hot_pct: float = 85.0  # 5h window above this -> prefer other agents now
+    use_it_or_lose_it_hours: Amount = 36.0
+    short_window_hot_pct: Percent = 85.0  # 5h window above this -> prefer other agents now
 
 
 class ProjectConfig(BaseModel):
-    cap_pct: float | None = None  # max share of any provider's window
+    cap_pct: Percent | None = None  # max share of any provider's window
     priority_boost: int = 0  # subtract from task priority (P2 -> P1 with boost 1)
     repo: str | None = None
     preferred_agents: list[str] = Field(default_factory=list)
@@ -54,14 +57,14 @@ class ProjectConfig(BaseModel):
 
 class CostsConfig(BaseModel):
     # Fraction of a subscription's weekly window a task uses at mid tier.
-    subscription: dict[str, float] = Field(
+    subscription: dict[str, Amount] = Field(
         default_factory=lambda: {"S": 0.02, "M": 0.06, "L": 0.15, "XL": 0.30}
     )
     # USD per task at mid tier for API providers.
-    api_usd: dict[str, float] = Field(
+    api_usd: dict[str, Amount] = Field(
         default_factory=lambda: {"S": 0.5, "M": 2.0, "L": 6.0, "XL": 15.0}
     )
-    tier_multiplier: dict[str, float] = Field(
+    tier_multiplier: dict[str, Amount] = Field(
         default_factory=lambda: {"low": 0.35, "mid": 1.0, "high": 1.8}
     )
 
@@ -201,9 +204,8 @@ def _merge_links(cfg: Config) -> None:
     """Repos linked with `agm link` live in state/links.json so config.yaml is never rewritten."""
     import json
 
-    links_path = paths.state_dir() / "links.json"
     try:
-        links = json.loads(links_path.read_text(encoding="utf-8"))
+        links = json.loads(paths.links_file().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return
     for project, repo in (links or {}).items():

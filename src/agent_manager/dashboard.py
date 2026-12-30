@@ -3,21 +3,21 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import webbrowser
-from datetime import date, timedelta
+from datetime import date
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from typing import Any
 
-from agent_manager import launcher, service
+from agent_manager import integrations, launcher, paths, service, store
 from agent_manager import tasks as tasks_mod
-from agent_manager.models import Task, now
+from agent_manager.models import Task
 
 _lock = threading.Lock()
 ALLOWED_HOSTS = {"127.0.0.1", "localhost"}
-STALE_PLAN = timedelta(minutes=30)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -61,11 +61,16 @@ class Handler(BaseHTTPRequestHandler):
             html = resources.files("agent_manager").joinpath("web/index.html").read_bytes()
             return self._send(200, html, "text/html; charset=utf-8")
         if self.path == "/api/plan":
-            with _lock:
-                plan = service.load_plan()
-                if plan is None or now() - plan.generated_at > STALE_PLAN:
-                    plan = service.build_plan(refresh=False)
+            try:
+                with _lock:
+                    plan = service.current_plan()
+            except service.PlanUnavailable as exc:
+                return self._json({"error": str(exc)}, 503)
             return self._json(plan.model_dump(mode="json"))
+        if self.path == "/api/health":  # slow (asks the OS), so apart from the plan
+            health = integrations.schedule_health().model_dump(mode="json")
+            log = store.read_json(paths.refresh_log(), {}) or {}
+            return self._json({"schedule": health, "refresh": log})
         if self.path == "/api/tasks":
             return self._json([t.model_dump(mode="json") for t in tasks_mod.load()])
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
@@ -74,13 +79,20 @@ class Handler(BaseHTTPRequestHandler):
         # Custom header + host check: blocks cross-site requests and DNS rebinding.
         if not self._host_ok() or self.headers.get("X-AGM") != "1":
             return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+        if self.path == "/api/schedule/enable":
+            try:
+                return self._json(integrations.enable_schedule().model_dump(mode="json"))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+                return self._json({"error": str(exc)}, 400)
         # Long-running agent calls stay outside the plan lock.
         if self.path in ("/api/route", "/api/ask", "/api/open"):
             return self._agent_call()
         try:
             with _lock:
                 if self.path == "/api/refresh":
-                    plan = service.build_plan(refresh=True)
+                    agent = self._body().get("agent")
+                    one = agent in launcher.AGENTS
+                    plan = service.reread(agent) if one else service.refresh_plan()
                     return self._json(plan.model_dump(mode="json"))
                 if self.path == "/api/tasks":
                     b = self._body()
@@ -113,6 +125,8 @@ class Handler(BaseHTTPRequestHandler):
                         return self._json({"error": "bad status"}, 400)
                     plan = service.build_plan(refresh=False)
                     return self._json(plan.model_dump(mode="json"))
+        except service.PlanUnavailable as exc:
+            return self._json({"error": str(exc)}, 503)
         except (KeyError, ValueError) as exc:
             return self._json({"error": str(exc)}, 400)
         self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
@@ -128,22 +142,36 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == "/api/ask":
                 if not prompt or agent is None:
                     return self._json({"error": "prompt and agent are required"}, 400)
-                model = b.get("model") or None
-                return self._json(launcher.as_dict(launcher.run_headless(agent, model, prompt)))
+                approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
+                if not approved:
+                    return self._decide(route)
+                result = launcher.run_headless(agent, route["model"], prompt)
+                service.record_ask(route, result.ok)
+                return self._json(launcher.as_dict(result))
             # /api/open: interactive session, optionally for a task (opens in its repo)
             if agent is None:
                 return self._json({"error": "agent is required"}, 400)
-            folder = None
+            model = b.get("model") or None
             if b.get("task_id"):
-                task = tasks_mod.find(tasks_mod.load(), str(b["task_id"]))
-                if task is None:
-                    return self._json({"error": "no such task"}, 404)
-                folder = service.project_folder(task.project)
-                prompt = prompt or task.title + (f"\n\n{task.notes}" if task.notes else "")
-            result = launcher.open_session(agent, b.get("model") or None, prompt or None, folder)
+                with _lock:
+                    result = service.open_task(str(b["task_id"]), agent, model, prompt)
+                return self._json(launcher.as_dict(result))
+            if prompt:
+                approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
+                if not approved:
+                    return self._decide(route)
+                model = route["model"]
+            result = launcher.open_session(agent, model, prompt or None, None)
             return self._json(launcher.as_dict(result))
+        except KeyError as exc:
+            return self._json({"error": str(exc)}, 404)
         except (FileNotFoundError, RuntimeError, ValueError, OSError) as exc:
             return self._json({"error": str(exc)}, 400)
+
+    def _decide(self, route: dict[str, Any]) -> None:
+        """Nothing ran: the ask costs planned work, or things changed since it was approved."""
+        error = "This needs your OK first" if route["ok"] else "; ".join(route["reasons"])
+        self._json({"error": error, "route": route}, HTTPStatus.CONFLICT)
 
 
 def serve(port: int = 7878, open_browser: bool = True) -> None:

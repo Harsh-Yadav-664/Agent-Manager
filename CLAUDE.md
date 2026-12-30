@@ -1,6 +1,7 @@
 # Agent Manager — notes for coding agents
 
-Read `docs/SPEC.md` (scope, roadmap) and `docs/DATA_SOURCES.md` (every usage source and why)
+Start with `docs/PROGRESS.md` (what is done, what is next, how to hand over) and update it with every
+change. Read `docs/SPEC.md` (scope, roadmap) and `docs/DATA_SOURCES.md` (every usage source and why)
 before changing behaviour. This file holds what those don't: how to work here and current state.
 
 ## Dev loop (Windows, PowerShell)
@@ -25,7 +26,7 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
 - `src/agent_manager/providers/` — one collector per agent; each returns `ProviderUsage` with a
   quality label (exact / estimated / manual / unknown) and must never raise.
 - `planner.py` — deterministic planner (no LLM). Units are fractions of a provider's budget window.
-- `service.py` — shared ops for CLI, MCP and dashboard. `cli.py` (typer), `mcp_server.py`,
+- `service.py` — shared ops for CLI, MCP and dashboard. Read plans through `current_plan()` only. `cli.py` (typer), `mcp_server.py`,
   `dashboard.py` + `web/index.html`, `integrations.py` (Claude hook, repo linking, scheduler).
 - User data lives in `~/.agent-manager/` (override with `AGM_HOME`); tests isolate it.
 
@@ -36,6 +37,8 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
   vendors' own CLIs only. See DATA_SOURCES.md.
 - `rich` console output treats `[...]` as markup: print literal brackets with plain `print()` or
   `rich.markup.escape`.
+- Tests must never reach the real home: use the fixtures in `conftest.py`, and `monkeypatch.context()`
+  rather than `monkeypatch.undo()`.
 - Add a test for every parser change, with a sample payload.
 
 ## State (verified on the owner's Windows laptop, 2026-12-04)
@@ -50,6 +53,6 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
 
 ## Open items
 
-1. ~~Antigravity weekly buckets~~ — verified 2026-12-04, fixtures added.
+1. Reliability work in progress: `docs/PROGRESS.md`.
 2. Ideas and research not built yet: `docs/IDEAS.md`. Read it before starting new features.
 3. Roadmap in docs/SPEC.md (team mode, API routing proxy, more agents, tray app).

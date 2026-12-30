@@ -9,6 +9,8 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import typer
+import yaml
+from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
@@ -81,6 +83,14 @@ def parse_deadline(text: str | None) -> date | datetime | None:
     return parse_when(text)
 
 
+def _replan() -> None:
+    """Republish PLAN.md after an edit. The edit is already saved, so a failure is only reported."""
+    try:
+        service.replan()
+    except (service.PlanUnavailable, OSError) as exc:
+        print(f"Saved, but the plan could not be rebuilt: {exc}")
+
+
 # ------------------------------------------------------------------ top-level commands
 
 
@@ -117,7 +127,10 @@ def plan(
     quiet: bool = typer.Option(False, "--quiet", help="Only write files (for schedulers)."),
 ) -> None:
     """Read usage, build the plan, write PLAN.md and plan.json."""
-    p = service.build_plan(refresh=not no_refresh)
+    if no_refresh:
+        p = service.build_plan(refresh=False)
+    else:
+        p = service.refresh_plan("schedule" if quiet else "manual")
     if quiet:
         return
     if as_json:
@@ -131,26 +144,51 @@ def plan(
 def next(
     agent: str | None = typer.Option(None, "--agent", "-a"),
     project: str | None = typer.Option(None, "--project", "-P"),
+    later: bool = typer.Option(False, "--later", help="Also offer work planned for later."),
 ) -> None:
     """Show the next task (optionally for one agent / project)."""
-    p = service.load_plan() or service.build_plan(refresh=True)
-    a = p.next_for(provider=agent, project=project)
+    try:
+        p = service.current_plan()
+    except service.PlanUnavailable as exc:
+        print(exc)
+        raise typer.Exit(2) from exc
+    step = p.next_step(agent, project, pull_forward=later)
+    a = step.task
     if a is None:
-        console.print("Nothing assigned.")
+        print(step.message)
+        if step.status == "later":
+            print("Run `agm next --later` to pull it forward.")
         raise typer.Exit(1)
     console.print(
         f"[bold]{a.title}[/bold] ({a.task_id}) → {a.provider_name}, {a.tier} tier"
         + (f" `{a.model}`" if a.model else "")
+        + (" (in progress)" if a.in_progress else "")
     )
+    if not a.confirmed:
+        console.print("  [yellow]unconfirmed[/yellow]: check the agent's quota before you start")
     if a.launch:
         console.print(f"  start: {a.launch}")
+    if a.cost is not None:
+        print(f"  estimate: {a.cost * 100:.0f}% of the window ({render.cost_basis(a)})")
     console.print(f"  why: {a.reason}")
 
 
+TAKE_OVER = "Take a task from an agent or session that has stopped working on it."
+
+
 @app.command()
-def start(task_id: str, agent: str | None = typer.Option(None, "--agent", "-a")) -> None:
+def start(
+    task_id: str,
+    agent: str | None = typer.Option(None, "--agent", "-a"),
+    take_over: bool = typer.Option(False, "--take-over", help=TAKE_OVER),
+) -> None:
     """Mark a task in progress (records a usage snapshot to learn its real cost)."""
-    t = service.start_task(task_id, provider=agent)
+    try:
+        t = service.start_task(task_id, agent, take_over=take_over)
+    except service.TaskTaken as exc:
+        print(exc)
+        raise typer.Exit(1) from exc
+    _replan()
     console.print(f"Started {t.id}: {t.title}")
 
 
@@ -195,7 +233,7 @@ def link(repo: Path, project: str = typer.Option(..., "--project", "-P")) -> Non
     """Link a repo to a project: writes .agent-manager/PLAN.md there and points AGENTS.md at it."""
     paths.ensure_home()
     changed = integrations.link_repo(repo, project)
-    links_path = paths.state_dir() / "links.json"
+    links_path = paths.links_file()
     links = store.read_json(links_path, {}) or {}
     links[project] = str(repo.expanduser().resolve())
     store.write_json(links_path, links)
@@ -216,7 +254,8 @@ def doctor() -> None:
         t.add_column(col)
     for u in usages:
         notes = "; ".join(u.errors) or ", ".join(f"{k}={v}" for k, v in u.details.items()) or "ok"
-        t.add_row(u.provider, u.quality.value, u.source, notes)
+        label = render.data_label(u.quality.value, u.freshness(now()).value, u.fetched_at)
+        t.add_row(u.provider, label, u.source, notes)
     console.print(t)
     hints = {
         "claude": "Run `agm hook install claude`, then use Claude Code once; or "
@@ -227,6 +266,10 @@ def doctor() -> None:
         "anthropic-api": "Set ANTHROPIC_ADMIN_KEY (org Admin key) or `agm usage set anthropic-api --spent 12`.",
         "openai-api": "Set OPENAI_ADMIN_KEY or `agm usage set openai-api --spent 12`.",
     }
+    health = integrations.schedule_health()
+    color = {"ok": "green", "unknown": "dim"}.get(health.state, "yellow")
+    console.print(f"[{color}]schedule[/{color}]: ", end="")
+    print(health.message + ("" if health.state == "ok" else " See `agm schedule status`."))
     for u in usages:
         if u.quality.value in ("unknown", "estimated") and u.provider in hints:
             console.print(f"[yellow]{u.provider}[/yellow]: {hints[u.provider]}")
@@ -239,6 +282,7 @@ def ask(
     agent: str | None = typer.Option(None, "--agent", "-a", help="Force an agent."),
     run: bool = typer.Option(False, "--run", help="Run it now, headless and read-only."),
     open_: bool = typer.Option(False, "--open", help="Open an interactive session with it."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask, even if planned work moves."),
 ) -> None:
     """Route a one-off prompt to the agent with the most room, and optionally run it."""
     from agent_manager import launcher
@@ -255,12 +299,27 @@ def ask(
         + ")"
     )
     print(f"   why: {route['reason']}")
-    if not route.get("installed"):
-        print(f"   {route['agent']} CLI is not installed on this machine")
-        raise typer.Exit(1)
+    if not route.get("confirmed"):
+        print("   unconfirmed: this agent's quota could not be verified")
+    for line in route["warnings"]:
+        print(f"   ! {line}")
+    for x in route["affected"]:
+        print(f"   {'!' if x['worse'] else '-'} '{x['title']}' {x['effect']}")
+    for o in route.get("alternatives", []):
+        what = f"displaces {o['displaces']} task(s)" if o["displaces"] else "displaces nothing"
+        print(f"   or: --agent {o['agent']} ({what})")
+    if (run or open_) and route["needs_confirmation"] and not yes:
+        if not typer.confirm("Go ahead anyway?"):
+            raise typer.Exit(1)
+        same, _ = service.check_ask(prompt, tier, str(route["agent"]), str(route["token"]))
+        if not same:
+            print("The plan changed while you decided. Nothing was run; ask again.")
+            raise typer.Exit(1)
     if run:
         r = launcher.run_headless(str(route["agent"]), route.get("model"), prompt)
         print(f"\n{r.output}\n\n[{'ok' if r.ok else 'failed'} in {r.seconds}s: {r.command}]")
+        service.record_ask(route, r.ok)
+        service.reread(str(route["agent"]))
         raise typer.Exit(0 if r.ok else 1)
     if open_:
         r = launcher.open_session(str(route["agent"]), route.get("model"), prompt, None)
@@ -274,6 +333,7 @@ def open_agent(
     agent: str,
     task_id: str | None = typer.Option(None, "--task", help="Seed with a task, open its repo."),
     tier: str = typer.Option("mid", "--tier", "-t"),
+    take_over: bool = typer.Option(False, "--take-over", help=TAKE_OVER),
 ) -> None:
     """Open an agent in a new terminal window (Windows), optionally on a task."""
     from agent_manager import launcher
@@ -281,14 +341,20 @@ def open_agent(
     cfg = config_mod.load()
     if agent not in launcher.AGENTS:
         raise typer.BadParameter(f"one of {', '.join(launcher.AGENTS)}")
-    prompt, folder = None, None
     if task_id:
         task = tasks_mod.find(tasks_mod.load(), task_id)
         if task is None:
             raise typer.BadParameter(f"no task {task_id}")
-        prompt, folder, tier = task.title, cfg.project(task.project).repo, task.tier
+        tier = task.tier
     model = cfg.providers[agent].models.get(tier) if agent in cfg.providers else None
-    print(launcher.open_session(agent, model, prompt, folder).output)
+    if task_id:
+        try:
+            print(service.open_task(task.id, agent, model, take_over=take_over).output)
+        except service.TaskTaken as exc:
+            print(exc)
+            raise typer.Exit(1) from exc
+    else:
+        print(launcher.open_session(agent, model, None, None).output)
 
 
 # ------------------------------------------------------------------ tasks
@@ -318,6 +384,7 @@ def task_add(
         notes=notes,
     )
     tasks_mod.add(t)
+    _replan()
     console.print(f"Added {t.id}: {t.title}")
 
 
@@ -369,18 +436,17 @@ def task_edit(
         status=status,
         agents=agent or None,
     )
+    _replan()
     console.print(f"Updated {t.id}")
 
 
 @task_app.command("rm")
 def task_rm(task_id: str) -> None:
     """Delete a task."""
-    items = tasks_mod.load()
-    t = tasks_mod.find(items, task_id)
+    t = tasks_mod.remove(task_id)
     if t is None:
         raise typer.BadParameter(f"no task {task_id}")
-    items.remove(t)
-    tasks_mod.save(items)
+    _replan()
     console.print(f"Removed {t.id}")
 
 
@@ -401,15 +467,16 @@ def usage_show(ctx: typer.Context, as_json: bool = typer.Option(False, "--json")
     for col in ("Agent", "Window", "Used", "Resets", "Data"):
         t.add_column(col)
     for u in usages:
+        label = render.data_label(u.quality.value, u.freshness(now()).value, u.fetched_at)
         if not u.windows:
-            t.add_row(u.provider, "—", "—", "—", u.quality.value)
+            t.add_row(u.provider, "—", "—", "—", label)
         for w in u.windows:
             t.add_row(
                 u.provider,
                 w.label or w.name,
-                f"{w.used * 100:.0f}%",
+                "?" if w.reset_inferred else f"{w.used * 100:.0f}%",
                 w.resets_at.astimezone().strftime("%a %d %b %H:%M") if w.resets_at else "—",
-                f"{u.quality.value} · {u.source}",
+                f"{label} · {u.source}",
             )
     console.print(t)
 
@@ -477,10 +544,12 @@ def hook_claude_statusline() -> None:
         v = (rl.get(key) or {}).get("used_percentage")
         if v is not None:
             bits.append(f"{label} {float(v):.0f}%")
-    p = service.load_plan()
-    nxt = p.next_for(provider="claude") if p else None
+    try:
+        nxt = service.preview_plan().next_for(provider="claude")
+    except service.PlanUnavailable:
+        nxt = None  # never break the status line
     if nxt:
-        bits.append(f"next: {nxt.title[:40]}")
+        bits.append(f"{'next' if nxt.confirmed else 'next (unconfirmed)'}: {nxt.title[:40]}")
     model = (payload.get("model") or {}).get("display_name")
     print(" · ".join(([model] if model else []) + bits))
 
@@ -509,6 +578,38 @@ def hook_uninstall(agent: str = typer.Argument("claude")) -> None:
 def schedule_install(at: str = typer.Option("09:00", "--at", help="HH:MM local time")) -> None:
     """Refresh the plan every day at a fixed time."""
     console.print(integrations.install_schedule(at))
+
+
+@schedule_app.command("status")
+def schedule_status() -> None:
+    """Show whether the daily refresh is on, when it last worked and what went wrong."""
+    _print_schedule(integrations.schedule_health())
+
+
+@schedule_app.command("enable")
+def schedule_enable() -> None:
+    """Turn a disabled daily refresh back on."""
+    _print_schedule(integrations.enable_schedule())
+
+
+def _print_schedule(health: integrations.ScheduleHealth) -> None:
+    print(health.message)
+    if health.state == "disabled":
+        print("  turn it on: agm schedule enable")
+    if health.state == "missing":
+        print("  install it: agm schedule install --at 09:00")
+    for label, at in (("last run", health.last_run), ("next run", health.next_run)):
+        if at is not None:
+            print(f"  {label}: {at.astimezone():%a %d %b %H:%M}")
+    if health.missed_runs:
+        print(f"  missed runs: {health.missed_runs}")
+    names = {"schedule": "daily refresh", "manual": "refresh by hand"}
+    for source, entry in (store.read_json(paths.refresh_log(), {}) or {}).items():
+        for key, what in (("last_success", "worked"), ("last_error_at", "had a problem")):
+            if entry.get(key):
+                at = datetime.fromisoformat(entry[key]).astimezone()
+                detail = f": {entry['last_error']}" if key == "last_error_at" else ""
+                print(f"  {names.get(source, source)} last {what} {at:%a %d %b %H:%M}{detail}")
 
 
 @schedule_app.command("uninstall")
@@ -547,7 +648,12 @@ def mcp_config() -> None:
 
 
 def main() -> None:
-    app()
+    try:
+        app()
+    except (service.PlanUnavailable, yaml.YAMLError, ValidationError) as exc:
+        # A typo in config.yaml or tasks.yaml: say what is wrong, not where Python noticed.
+        print(f"Agent Manager can't read its files: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
 
 
 if __name__ == "__main__":

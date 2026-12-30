@@ -5,7 +5,7 @@ from __future__ import annotations
 from agent_manager import store
 from agent_manager.config import ProviderConfig
 from agent_manager.models import ProviderUsage, Quality, Window, now
-from agent_manager.providers._util import FIVE_HOURS, WEEK, month_window, parse_time, roll_forward
+from agent_manager.providers._util import FIVE_HOURS, WEEK, month_window, parse_time
 
 
 def from_manual(name: str, cfg: ProviderConfig) -> ProviderUsage | None:
@@ -13,17 +13,23 @@ def from_manual(name: str, cfg: ProviderConfig) -> ProviderUsage | None:
     if not data:
         return None
     at = now()
-    usage = ProviderUsage(provider=name, kind=cfg.kind, quality=Quality.MANUAL, source="manual")
+    entered = parse_time(data.get("entered_at")) or at
+    usage = ProviderUsage(
+        provider=name, kind=cfg.kind, quality=Quality.MANUAL, source="manual", fetched_at=entered
+    )
     if cfg.kind == "api":
         spent = data.get("spent_usd")
         if spent is None or not cfg.monthly_budget_usd:
             return None
-        entered = parse_time(data.get("entered_at")) or at
-        if entered.month != at.month or entered.year != at.year:
-            spent = 0.0  # new month since the reading
+        # Built for the month it was entered in, so a new month shows up as an unverified reset.
+        window = month_window(float(spent), cfg.monthly_budget_usd, entered)
+        if window.resets_at is not None and window.resets_at <= at:
+            spent = 0.0
+            fresh = month_window(0.0, cfg.monthly_budget_usd, at)
+            window = fresh.model_copy(update={"reset_inferred": True, "last_used": window.used})
         usage.spent_usd = float(spent)
         usage.budget_usd = cfg.monthly_budget_usd
-        usage.windows.append(month_window(float(spent), cfg.monthly_budget_usd, at))
+        usage.windows.append(window)
         return usage
 
     for key, name_, length in (("weekly", "weekly", WEEK), ("five_hour", "5h", FIVE_HOURS)):
@@ -31,13 +37,12 @@ def from_manual(name: str, cfg: ProviderConfig) -> ProviderUsage | None:
         if pct is None:
             continue
         resets = parse_time(data.get(f"{key}_resets_at"))
-        used = float(pct) / 100.0
-        if resets is not None and resets <= at:
-            # The window reset after this reading; old usage no longer counts.
-            resets = roll_forward(resets, length, at)
-            used = 0.0
+        window = Window(
+            name=name_, used=float(pct) / 100.0, resets_at=resets, length_seconds=length
+        ).rolled(at)
+        if window.reset_inferred:
             usage.details[f"{key}_note"] = "manual reading expired at reset"
-        usage.windows.append(Window(name=name_, used=used, resets_at=resets, length_seconds=length))
+        usage.windows.append(window)
     return usage if usage.windows else None
 
 

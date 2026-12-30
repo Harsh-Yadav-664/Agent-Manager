@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import date
 from typing import Any, Literal
+from uuid import uuid4
 
 from agent_manager import __version__, render, service
 from agent_manager import tasks as tasks_mod
@@ -17,16 +18,21 @@ except ImportError:  # mcp 1.x
 INSTRUCTIONS = (
     "Agent Manager schedules work across AI agents by deadline, priority and remaining quota. "
     "At the start of a session call get_next_task with your agent name (claude, codex or "
-    "antigravity). Work only on that task at the stated model tier. When you finish or get "
-    "blocked, call report_progress. Never edit PLAN.md yourself."
+    "antigravity). Before you start, claim the task with report_progress(status='doing'); if it is "
+    "already taken, leave it alone. Work only on that task at the stated model tier. When you "
+    "finish or get blocked, call report_progress again. Never edit PLAN.md yourself."
 )
+
+SESSION = uuid4().hex[:12]  # each agent session runs its own copy of this server
 
 server = _Server(name="agent-manager", instructions=INSTRUCTIONS, version=__version__)
 
 
+UNCONFIRMED = "This is a suggestion: the agent's quota could not be verified. Ask the user before starting it."
+
+
 def _plan(refresh: bool = False):
-    plan = None if refresh else service.load_plan()
-    return plan or service.build_plan(refresh=refresh)
+    return service.build_plan(refresh=True) if refresh else service.current_plan()
 
 
 @server.tool()
@@ -42,13 +48,28 @@ def get_budget(refresh: bool = False) -> list[dict[str, Any]]:
 
 
 @server.tool()
-def get_next_task(agent: str, project: str | None = None) -> dict[str, Any]:
-    """The next task assigned to `agent` (claude | codex | antigravity | api name), or a message."""
-    plan = _plan()
-    a = plan.next_for(provider=agent, project=project)
-    if a is None:
-        return {"task": None, "message": f"No task is assigned to {agent} right now."}
-    return {"task": a.model_dump(mode="json"), "alerts": [x.message for x in plan.alerts[:3]]}
+def get_next_task(
+    agent: str, project: str | None = None, include_later: bool = False
+) -> dict[str, Any]:
+    """The next task assigned to `agent` (claude | codex | antigravity | api name), or a message.
+
+    Looking doesn't reserve it: claim it with report_progress(status="doing") before you start.
+
+    status: confirmed (go ahead) | unconfirmed (ask the user first) | waiting (no quota until
+    retry_at) | later (nothing left for today) | no_task | unavailable.
+    include_later=True also offers work planned for later; use it only if the user agrees.
+    """
+    try:
+        plan = _plan()
+    except service.PlanUnavailable as exc:
+        return {"task": None, "status": "unavailable", "message": f"No current plan: {exc}"}
+    step = plan.next_step(agent, project, pull_forward=include_later, session=SESSION)
+    out = step.model_dump(mode="json", exclude={"task"}, exclude_none=True)
+    out["task"] = step.task and step.task.model_dump(mode="json")
+    out["alerts"] = [x.message for x in plan.alerts[:3]]
+    if step.status == "unconfirmed":
+        out["message"] = UNCONFIRMED
+    return out
 
 
 @server.tool()
@@ -57,16 +78,29 @@ def report_progress(
     status: Literal["doing", "done", "blocked"],
     note: str | None = None,
     agent: str | None = None,
+    attempt: int | None = None,
+    take_over: bool = False,
 ) -> dict[str, Any]:
-    """Report that a task started (doing), finished (done) or is blocked. Refreshes the plan."""
-    if status == "doing":
-        t = service.start_task(task_id, provider=agent)
-    else:
-        t = service.finish_task(task_id, status=status, note=note, provider=agent)
+    """Claim a task (doing), or report it finished (done) or blocked. Refreshes the plan.
+
+    `error: taken` means another session has the task: don't work on it. take_over=True moves it
+    to you; use it only when the user says the other session has stopped.
+    Pass the `attempt` you got back from doing, so a late report can't close reopened work.
+    """
+    try:
+        if status == "doing":
+            t = service.start_task(task_id, agent, SESSION, take_over)
+        else:
+            t = service.finish_task(task_id, status, note, agent, SESSION, attempt)
+    except service.TaskTaken as exc:
+        return {"error": "taken", "message": str(exc)}
+    if status != "doing" and attempt is not None and t.attempt != attempt:
+        return {"error": "outdated", "message": "This task was reopened since; nothing changed."}
     plan = service.build_plan(refresh=False)
-    nxt = plan.next_for(provider=agent) if agent else None
+    nxt = plan.next_step(agent, session=SESSION).task if agent else None
     return {
         "task": t.model_dump(mode="json"),
+        "attempt": t.attempt,
         "next_task": nxt.model_dump(mode="json") if nxt else None,
     }
 

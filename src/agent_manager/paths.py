@@ -50,6 +50,14 @@ def plan_md() -> Path:
     return home() / "PLAN.md"
 
 
+def refresh_log() -> Path:
+    return state_dir() / "refresh.json"
+
+
+def links_file() -> Path:
+    return state_dir() / "links.json"
+
+
 def manual_usage_file() -> Path:
     return state_dir() / "manual_usage.json"
 

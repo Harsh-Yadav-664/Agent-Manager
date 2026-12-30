@@ -503,6 +503,7 @@ def test_real_agy_usage_snake_case():
 
 
 def test_agy_cli_end_to_end_with_real_output(monkeypatch):
+    monkeypatch.setattr(antigravity, "now", lambda: NOW)
     monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
     raw = (FIXTURES / "agy_usage.json").read_text(encoding="utf-8")
     monkeypatch.setattr(antigravity, "find_agy", lambda: "agy")
@@ -516,6 +517,23 @@ def test_agy_cli_end_to_end_with_real_output(monkeypatch):
     assert usage.quality == Quality.EXACT
     assert usage.source == "agy-cli-usage"
     assert usage.budget_window().used == pytest.approx(0.196, abs=0.001)
+
+
+def test_agy_fixture_before_and_after_its_reset():
+    """The same payload read after its reset time says nothing about the new window."""
+    from agent_manager.models import ProviderUsage
+
+    raw = _fixture("agy_usage.json")
+
+    def weekly(at):
+        usage = ProviderUsage(provider="antigravity", windows=antigravity.parse_agy_usage(raw, at))
+        return usage.budget_window()
+
+    assert weekly(NOW).used == pytest.approx(0.196, abs=0.001)
+    assert weekly(NOW).resets_at > NOW
+    late = weekly(NOW + timedelta(days=7))
+    assert late.used == 0 and late.reset_inferred
+    assert late.last_used == pytest.approx(0.196, abs=0.001)
 
 
 def test_find_agy_in_gemini_bin(isolated_home, monkeypatch):
@@ -596,3 +614,45 @@ def test_claude_cli_ignores_model_answers(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="local command"):
         claude.from_cli(NOW)
+
+
+def test_claude_cli_usage_text_2_1_358():
+    """The December 2026 wording: an extra part before the reset, and a year in the date."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 30, 18, 15, tzinfo=timezone.utc)
+    by = {
+        w.name: w
+        for w in claude.parse_cli_usage(_fixture("claude_usage_2_1_358.json")["result"], at)
+    }
+    assert by["5h"].used == pytest.approx(0.09)
+    assert by["weekly"].used == pytest.approx(0.18)
+    text = "Current week (all models): 18% used · day 5 of 7 · resets Jan 2, 2027, 1:30am (UTC)"
+    (week,) = claude.parse_cli_usage(text, at)
+    assert week.resets_at.replace(tzinfo=None) == datetime(2027, 1, 2, 1, 30)
+    (week,) = claude.parse_cli_usage("Current week (all models): 18% used · day 5 of 7", at)
+    assert week.used == pytest.approx(0.18) and week.resets_at is None
+
+
+def test_claude_reset_with_a_year_on_a_month_end():
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+    dt = claude.parse_reset_text("Feb 1, 2027, 1:30am (UTC)", at)
+    assert (dt.year, dt.month, dt.day) == (2027, 2, 1)
+
+
+def test_agy_failure_is_reported_without_its_sign_in_link(monkeypatch):
+    monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
+    raw = (FIXTURES / "agy_usage_not_eligible.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(antigravity, "find_agy", lambda: "agy")
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [])
+    monkeypatch.setattr(
+        antigravity.subprocess,
+        "run",
+        lambda *a, **k: antigravity.subprocess.CompletedProcess(a, 1, stdout=raw, stderr=""),
+    )
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.quality == Quality.UNKNOWN
+    assert "Verify your account to continue" in " ".join(usage.errors)
+    assert "http" not in " ".join(usage.errors)

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import os
-import tempfile
 from pathlib import Path
 
 import yaml
 
-from agent_manager import paths
+from agent_manager import paths, store
 from agent_manager.models import Task, now
 
 HEADER = """\
@@ -35,6 +33,8 @@ def load(path: Path | None = None) -> list[Task]:
 def _dump(task: Task) -> dict:
     data = task.model_dump(mode="json", exclude_none=True)
     data["priority"] = f"P{task.priority}"
+    if task.attempt == 1:
+        data.pop("attempt", None)
     if not data.get("agents"):
         data.pop("agents", None)
     return data
@@ -42,12 +42,8 @@ def _dump(task: Task) -> dict:
 
 def save(tasks: list[Task], path: Path | None = None) -> None:
     path = path or paths.tasks_file()
-    path.parent.mkdir(parents=True, exist_ok=True)
     body = yaml.safe_dump({"tasks": [_dump(t) for t in tasks]}, sort_keys=False, allow_unicode=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix="tasks", suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(HEADER + body)
-    os.replace(tmp, path)
+    store.write_text(path, HEADER + body)
 
 
 def find(tasks: list[Task], task_id: str) -> Task | None:
@@ -60,21 +56,46 @@ def find(tasks: list[Task], task_id: str) -> Task | None:
 
 
 def add(task: Task, path: Path | None = None) -> Task:
-    tasks = load(path)
-    tasks.append(task)
-    save(tasks, path)
+    with store.locked():
+        save([*load(path), task], path)
     return task
 
 
+def remove(task_id: str) -> Task | None:
+    with store.locked():
+        tasks = load()
+        t = find(tasks, task_id)
+        if t is not None:
+            save([x for x in tasks if x.id != t.id])
+    return t
+
+
+def restore(old: Task) -> None:
+    """Put a task back exactly as it was."""
+    with store.locked():
+        save([old if t.id == old.id else t for t in load()])
+
+
 def update(task_id: str, path: Path | None = None, **changes) -> Task:
+    with store.locked():
+        return _update(task_id, path, changes)
+
+
+def _update(task_id: str, path: Path | None, changes: dict) -> Task:
     tasks = load(path)
     t = find(tasks, task_id)
     if t is None:
         raise KeyError(f"no task with id {task_id!r}")
     data = t.model_dump()
     data.update({k: v for k, v in changes.items() if v is not None})
-    if changes.get("status") == "done" and not t.done_at:
+    if data["status"] != "done":
+        data["done_at"] = None
+    elif not t.done_at:
         data["done_at"] = now()
+    if data["status"] != "doing":
+        data["agent"] = data["session"] = None  # nobody is working on it any more
+    if not t.open and data["status"] in ("todo", "doing"):
+        data["attempt"] = t.attempt + 1
     new = Task.model_validate(data)
     tasks[tasks.index(t)] = new
     save(tasks, path)
