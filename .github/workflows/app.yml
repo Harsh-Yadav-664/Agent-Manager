@@ -49,7 +49,11 @@ jobs:
           Start-Sleep 6
           if ($mcp.HasExited -or $gui.HasExited) { throw "they were not running" }
           $p = Start-Process "dist\AgentManager-Setup.exe" "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$env:APP", "/LOG=check\update.log" -Wait -PassThru
-          if ($p.ExitCode) { throw "update failed: $($p.ExitCode)" }
+          if ($p.ExitCode) {
+            Get-Process | Where-Object { $_.Path -like "$env:APP*" } | Format-Table Id, Path
+            Get-Content check\update.log | Select-Object -Last 40
+            throw "update failed: $($p.ExitCode)"
+          }
           & "$env:APP\agm.exe" version
           $code = $LASTEXITCODE
           Get-Content check\update.log | Select-String "Prepar|fail|error|exit code" | Select-Object -First 30
