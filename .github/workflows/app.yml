@@ -53,6 +53,7 @@ jobs:
             Get-Process | Where-Object { $_.Path -like "$env:APP*" } | Format-Table Id, Path | Out-Host
             "MCP server was $($mcp.Id), app was $($gui.Id)"
             Get-Content check\update.log | Select-Object -First 45 | Out-Host
+            Get-Content "$env:AGM_HOME\state\app-error.log" -ErrorAction SilentlyContinue | Out-Host
             throw "update failed: $($p.ExitCode)"
           }
           & "$env:APP\agm.exe" version

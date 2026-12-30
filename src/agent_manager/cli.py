@@ -330,7 +330,11 @@ def desktop_app(
 
     paths.ensure_home()
     if stop or uninstall:
-        closed, ended = desktop.stop_running(), desktop.end_other_copies()
+        try:
+            closed, ended = desktop.stop_running(), desktop.end_other_copies()
+        except Exception as exc:  # the installer runs this with nobody watching
+            desktop.log_error()
+            raise typer.Exit(1) from exc
         print(f"app closed: {'yes' if closed else 'no'}; other copies ended: {ended}")
     if uninstall:
         for what in [

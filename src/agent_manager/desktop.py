@@ -109,10 +109,14 @@ def end_other_copies() -> int:
         return 0
     import psutil
 
-    folder, ours = Path(sys.executable).resolve().parent, []
+    # Not Path.resolve(): Windows forbids an installer's programs to follow some folder links.
+    def folder_of(exe: str) -> str:
+        return os.path.normcase(os.path.dirname(os.path.abspath(exe)))
+
+    folder, ours = folder_of(sys.executable), []
     for p in psutil.process_iter():
         with contextlib.suppress(psutil.Error, OSError):
-            if p.pid != os.getpid() and Path(p.exe()).resolve().parent == folder:
+            if p.pid != os.getpid() and folder_of(p.exe()) == folder:
                 ours.append(p)
     _, left = psutil.wait_procs(ours, timeout=3)  # the app itself may be on its way out
     for p in left:
@@ -325,11 +329,17 @@ class App:
         self.stopping.wait()
 
 
-def _failed(text: str) -> None:
-    log = paths.state_dir() / "app-error.log"
+def log_error() -> tuple[Path, str]:
+    """Keep the current error in a file, since a windowed program has nowhere to print it."""
+    log, text = paths.state_dir() / "app-error.log", traceback.format_exc()
     with contextlib.suppress(OSError):
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text(text, encoding="utf-8")
+    return log, text
+
+
+def _failed() -> None:
+    log, text = log_error()
     if WINDOWS and sys.stderr is None:  # the windowed .exe has nowhere to print
         import ctypes
 
@@ -360,7 +370,7 @@ def run(hidden: bool = False, smoke: Path | None = None) -> int:
         smoke.write_text(json.dumps(result, indent=2), encoding="utf-8")
         return 0 if result["ok"] else 1
     except Exception:
-        _failed(traceback.format_exc())
+        _failed()
         return 1
     finally:
         only.release()
