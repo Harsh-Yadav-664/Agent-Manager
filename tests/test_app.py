@@ -398,14 +398,21 @@ def test_an_update_ends_only_programs_from_its_own_folder(monkeypatch, tmp_path)
             return str(self._exe)
 
         def terminate(self):
+            if self.pid == 4:
+                raise psutil.AccessDenied(self.pid)  # just ending
             ended.append(self.pid)
 
     app = tmp_path / "app"
     app.mkdir()
-    running = [Fake(1, app / "agm.exe"), Fake(2, tmp_path / "claude.exe"), Fake(3, None)]
+    running = [
+        Fake(4, app / "AgentManager.exe"),
+        Fake(1, app / "agm.exe"),
+        Fake(2, tmp_path / "claude.exe"),
+        Fake(3, None),
+    ]
     monkeypatch.setattr(psutil, "process_iter", lambda: running)
-    monkeypatch.setattr(psutil, "wait_procs", lambda procs, timeout: ([], procs))
+    monkeypatch.setattr(desktop, "_still_running", lambda procs, wait: procs)
     monkeypatch.setattr(sys, "executable", str(app / "agm.exe"))
     assert desktop.end_other_copies() == 0  # run from source: touches nothing
     monkeypatch.setattr(sys, "frozen", True, raising=False)
-    assert desktop.end_other_copies() == 1 and ended == [1]
+    assert desktop.end_other_copies() == 2 and ended == [1]

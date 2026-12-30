@@ -109,7 +109,6 @@ def end_other_copies() -> int:
         return 0
     import psutil
 
-    # Not Path.resolve(): Windows forbids an installer's programs to follow some folder links.
     def folder_of(exe: str) -> str:
         return os.path.normcase(os.path.dirname(os.path.abspath(exe)))
 
@@ -118,12 +117,21 @@ def end_other_copies() -> int:
         with contextlib.suppress(psutil.Error, OSError):
             if p.pid != os.getpid() and folder_of(p.exe()) == folder:
                 ours.append(p)
-    _, left = psutil.wait_procs(ours, timeout=3)  # the app itself may be on its way out
+    left = _still_running(ours, 3)  # the app itself may be on its way out
     for p in left:
-        with contextlib.suppress(psutil.Error):
+        with contextlib.suppress(psutil.Error, OSError):
             p.terminate()
-    psutil.wait_procs(left, timeout=5)
+    _still_running(left, 5)
     return len(left)
+
+
+def _still_running(processes: list[Any], wait: float) -> list[Any]:
+    """Those left after `wait` seconds. Not psutil.wait_procs: Windows denies access to a process
+    that is just ending, and that one error would leave all the others running."""
+    end = time.monotonic() + wait
+    while (left := [p for p in processes if p.is_running()]) and time.monotonic() < end:
+        time.sleep(0.1)
+    return left
 
 
 # ------------------------------------------------------------------ what the tray says
