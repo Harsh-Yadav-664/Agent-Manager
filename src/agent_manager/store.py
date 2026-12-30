@@ -16,7 +16,7 @@ from typing import IO, Any
 
 from pydantic import BaseModel, Field
 
-from agent_manager import paths
+from agent_manager import backup, paths
 from agent_manager.models import ProviderUsage, now
 
 
@@ -28,12 +28,16 @@ def read_json(path: Path, default: Any = None) -> Any:
 
 
 def write_text(path: Path, text: str) -> None:
+    write_bytes(path, text.replace("\n", os.linesep).encode("utf-8"))
+
+
+def write_bytes(path: Path, data: bytes) -> None:
     """Atomic write so a crash or concurrent reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         _replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -78,6 +82,7 @@ def locked(timeout: float = 10.0) -> Iterator[None]:
             time.sleep(0.02)
         _held.depth = 1
         try:
+            backup.create_if_due()
             yield
         finally:
             _held.depth = 0

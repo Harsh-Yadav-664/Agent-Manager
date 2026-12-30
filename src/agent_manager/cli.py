@@ -20,6 +20,7 @@ from rich.table import Table
 from agent_manager import (
     __version__,
     alerts,
+    backup,
     collector,
     integrations,
     paths,
@@ -40,12 +41,14 @@ task_app = typer.Typer(help="Add, list and edit tasks.", no_args_is_help=True)
 usage_app = typer.Typer(help="Show or set usage readings.", invoke_without_command=True)
 hook_app = typer.Typer(help="Agent hooks (Claude Code status line).", no_args_is_help=True)
 alerts_app = typer.Typer(help="Desktop alerts: limits and deadlines.", no_args_is_help=True)
+backup_app = typer.Typer(help="Back up and restore your tasks, settings and history.")
 schedule_app = typer.Typer(help="Run `agm plan` daily via the OS scheduler.", no_args_is_help=True)
 mcp_app = typer.Typer(help="MCP server for agents.", invoke_without_command=True)
 app.add_typer(task_app, name="task")
 app.add_typer(usage_app, name="usage")
 app.add_typer(hook_app, name="hook")
 app.add_typer(schedule_app, name="schedule")
+app.add_typer(backup_app, name="backup")
 app.add_typer(alerts_app, name="alerts")
 app.add_typer(mcp_app, name="mcp")
 
@@ -230,6 +233,37 @@ def continue_task(
         print(exc)
         raise typer.Exit(1) from exc
     print(out.output)
+
+
+@backup_app.callback(invoke_without_command=True)
+def backup_main(ctx: typer.Context) -> None:
+    """Without a subcommand: make a backup now. One is also made before the first change each day."""
+    if ctx.invoked_subcommand is None:
+        with store.locked():
+            name = backup.create()
+        print(f"Saved {name} in {backup.folder()}" if name else "There is nothing to back up yet.")
+
+
+@backup_app.command("list")
+def backup_list() -> None:
+    """The backups you can restore, newest first."""
+    print("\n".join(reversed(backup.names())) or "No backups yet.")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    name: str = typer.Argument(..., help="A name from `agm backup list`."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask."),
+) -> None:
+    """Put your tasks, settings and history back as they were in a backup."""
+    if name not in backup.names():
+        print(f"No backup named {name}. `agm backup list` shows them.")
+        raise typer.Exit(1)
+    if not yes and not typer.confirm(f"Replace your tasks, settings and history with {name}?"):
+        raise typer.Exit(1)
+    before = backup.restore(name)
+    print(f"Restored {name}." + (f" What you had is saved as {before}." if before else ""))
+    _replan()
 
 
 @app.command()

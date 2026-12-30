@@ -62,6 +62,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
       alert points it out. `agm release`. `tests/test_ownership.py`
 - [x] **C5** Continue an interrupted task in another agent, after showing a brief (goal, notes, git
       branch and changed file names) and what it displaces. `agm continue`. `tests/test_continue.py`
+- [x] **C6** Automatic daily backup of the user's data, and `agm backup restore`. `tests/test_backup.py`
 - [ ] **C4** Cost from Codex session logs, which hold token counts and percentages side by side.
 
 ## Design decisions
@@ -92,6 +93,8 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - **A flexible task moves only if nobody loses.** At most 60 trial plans; no placed task may end up worse.
 - **A brief holds facts, not claims.** It never says what works, never includes file contents, and is
   shown before anything opens. Moving a session's full history is left to the agents' own tools.
+- **Users never have to protect their own data.** `store.locked()` makes a backup before the first change of
+  a day or version. File formats only gain optional fields; anything else needs a migration with a test.
 - **One attempt, one charge.** The ledger key is task, attempt and provider; the last report wins.
   Blocked work counts as spend only when measured, and never teaches task costs.
 
@@ -114,6 +117,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
+- 2026-12-30: C6. Data written by `aa70656` was opened, edited and read back by this branch and the reverse.
 - 2026-12-28: C1–C3, C5, and agents that aren't on this computer get no tasks.
 - 2026-12-28: R08, R09, R11–R13. The laptop session went offline before updating this file; a cloud
   session checked the pushed code and fixed four ownership and error-handling gaps.
