@@ -81,6 +81,9 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
+- 2026-12-30: First live check on the owner's laptop. Claude Code 2.1.358 words `/usage` differently, so
+  Claude read as unknown; fixed. agy's own error (account needs verifying) is now shown. When testing by
+  hand in Git Bash, `/usage` is rewritten to a path and becomes a real prompt: call it from Python.
 - 2026-12-28: R04–R07 and R10.
 - 2026-12-28: R01–R03. A test that called `monkeypatch.undo()` briefly ran against the real home
   folder and overwrote its config; the file was restored and verified by hash. The whole test process

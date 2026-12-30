@@ -614,3 +614,45 @@ def test_claude_cli_ignores_model_answers(monkeypatch):
     )
     with pytest.raises(RuntimeError, match="local command"):
         claude.from_cli(NOW)
+
+
+def test_claude_cli_usage_text_2_1_358():
+    """The December 2026 wording: an extra part before the reset, and a year in the date."""
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 30, 18, 15, tzinfo=timezone.utc)
+    by = {
+        w.name: w
+        for w in claude.parse_cli_usage(_fixture("claude_usage_2_1_358.json")["result"], at)
+    }
+    assert by["5h"].used == pytest.approx(0.09)
+    assert by["weekly"].used == pytest.approx(0.18)
+    text = "Current week (all models): 18% used · day 5 of 7 · resets Jan 2, 2027, 1:30am (UTC)"
+    (week,) = claude.parse_cli_usage(text, at)
+    assert week.resets_at.replace(tzinfo=None) == datetime(2027, 1, 2, 1, 30)
+    (week,) = claude.parse_cli_usage("Current week (all models): 18% used · day 5 of 7", at)
+    assert week.used == pytest.approx(0.18) and week.resets_at is None
+
+
+def test_claude_reset_with_a_year_on_a_month_end():
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 31, 12, tzinfo=timezone.utc)
+    dt = claude.parse_reset_text("Feb 1, 2027, 1:30am (UTC)", at)
+    assert (dt.year, dt.month, dt.day) == (2027, 2, 1)
+
+
+def test_agy_failure_is_reported_without_its_sign_in_link(monkeypatch):
+    monkeypatch.delenv("AGM_DISABLE_CLI_PROBES")
+    raw = (FIXTURES / "agy_usage_not_eligible.json").read_text(encoding="utf-8")
+    monkeypatch.setattr(antigravity, "find_agy", lambda: "agy")
+    monkeypatch.setattr(antigravity, "find_servers", lambda: [])
+    monkeypatch.setattr(
+        antigravity.subprocess,
+        "run",
+        lambda *a, **k: antigravity.subprocess.CompletedProcess(a, 1, stdout=raw, stderr=""),
+    )
+    usage = antigravity.collect("antigravity", default_config().providers["antigravity"])
+    assert usage.quality == Quality.UNKNOWN
+    assert "Verify your account to continue" in " ".join(usage.errors)
+    assert "http" not in " ".join(usage.errors)
