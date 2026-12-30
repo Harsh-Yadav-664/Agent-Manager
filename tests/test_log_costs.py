@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from datetime import timedelta
 
@@ -127,3 +128,12 @@ def test_blocked_work_is_spend_but_no_lesson(cfg, capacity, tmp_path):
     log(tmp_path / "app", 10_000, "m2")
     assert finish(t) == (pytest.approx(0.01), "continues blocked work")
     assert store.calibration("claude")[1] == 0
+
+
+def test_a_log_whose_file_time_is_a_little_behind_still_counts(cfg, capacity, tmp_path):
+    t = begin()
+    log(tmp_path / "app", 20_000)
+    f = claude.claude_dir() / "projects" / "p" / "session.jsonl"
+    behind = f.stat().st_mtime - 1
+    os.utime(f, (behind, behind))
+    assert finish(t) == (pytest.approx(0.02), store.FROM_LOGS)

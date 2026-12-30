@@ -326,7 +326,7 @@ def tokens_since(
     projects_dir = projects_dir or (claude_dir() / "projects")
     if not projects_dir.exists():
         return 0.0
-    cutoff = start.timestamp()
+    cutoff = start.timestamp() - 2  # file times are coarser than the clock; rows are checked below
     seen: set[str] = set()
     total = 0.0
     for f in projects_dir.rglob("*.jsonl"):
