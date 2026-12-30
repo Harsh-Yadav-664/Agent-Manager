@@ -109,14 +109,17 @@ def end_other_copies() -> int:
         return 0
     import psutil
 
-    folder, ended = Path(sys.executable).resolve().parent, []
+    folder, ours = Path(sys.executable).resolve().parent, []
     for p in psutil.process_iter():
         with contextlib.suppress(psutil.Error, OSError):
             if p.pid != os.getpid() and Path(p.exe()).resolve().parent == folder:
-                p.terminate()
-                ended.append(p)
-    psutil.wait_procs(ended, timeout=5)
-    return len(ended)
+                ours.append(p)
+    _, left = psutil.wait_procs(ours, timeout=3)  # the app itself may be on its way out
+    for p in left:
+        with contextlib.suppress(psutil.Error):
+            p.terminate()
+    psutil.wait_procs(left, timeout=5)
+    return len(left)
 
 
 # ------------------------------------------------------------------ what the tray says
@@ -352,7 +355,7 @@ def run(hidden: bool = False, smoke: Path | None = None) -> int:
         if smoke is None:
             app.run()
             return 0
-        result: dict[str, Any] = {"ok": False, "why": "the window never opened"}
+        result: dict[str, Any] = {"ok": False, "heading": None}
         app.run(lambda a: result.update(_smoke(a, smoke)))
         smoke.write_text(json.dumps(result, indent=2), encoding="utf-8")
         return 0 if result["ok"] else 1
