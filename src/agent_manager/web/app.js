@@ -384,9 +384,14 @@ const actions = {
   async elsewhere(d) {
     const r = await api("/api/continue", { task_id: d.id });
     if (!r.ok) return toast("It can't move: " + r.reasons.join("; "));
-    if (!await confirmed(`Continue in ${r.name.replace(/ \(.*/, "")}?`, h`${r.warnings.map((w) => h`<p class="warn">${w}.</p>`)}${r.affected.map((x) => h`<p class="dim">“${x.title}” ${x.effect}.</p>`)}<p>It gets this brief:</p><pre>${r.brief}</pre>`, "Open it")) return;
-    await navigator.clipboard?.writeText(r.brief).catch(() => {});  // for an agent that can't be handed a first message
-    await launch({ agent: r.agent, task_id: d.id, model: r.model, prompt: r.brief, take_over: true });
+    const name = r.name.replace(/ \(.*/, "");
+    const a = await dialog(h`<h2>Continue in ${name}?</h2>${r.warnings.map((w) => h`<p class="warn">${w}.</p>`)}${r.affected.map((x) => h`<p class="dim">“${x.title}” ${x.effect}.</p>`)}<label class="f">This is all ${name} is told. Change or remove anything.<textarea name="brief" rows="12" required>${r.brief}</textarea></label>`,
+      [CANCEL, { label: "Only copy it", value: "copy" }, { label: `Open ${name}`, value: "yes", look: "main" }]);
+    if (!a) return;
+    const brief = a.data.get("brief").trim();
+    if (a.choice === "copy") return copy(brief);
+    await navigator.clipboard?.writeText(brief).catch(() => {});  // for an agent that can't be handed a first message
+    await launch({ agent: r.agent, task_id: d.id, model: r.model, prompt: brief, take_over: true });
   },
   launch: (d) => launch({ agent: d.agent }),
   tab: (d) => { tab = d.to; draw(); },

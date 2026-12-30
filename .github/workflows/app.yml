@@ -51,7 +51,11 @@ jobs:
           $p = Start-Process "dist\AgentManager-Setup.exe" "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=$env:APP", "/LOG=check\update.log" -Wait -PassThru
           if ($p.ExitCode) { throw "update failed: $($p.ExitCode)" }
           & "$env:APP\agm.exe" version
-          if ($LASTEXITCODE) { exit 1 }
+          $code = $LASTEXITCODE
+          Get-Content check\update.log | Select-String "agm|Restart|clos|fail|error|_internal'|Delet" | Select-Object -First 60
+          "agm.exe says $code; MCP server ended: $($mcp.HasExited); app ended: $($gui.HasExited)"
+          Get-ChildItem $env:APP | Format-Table Name, Length
+          if ($code) { exit 1 }
       - name: Uninstall it
         shell: pwsh
         run: |
