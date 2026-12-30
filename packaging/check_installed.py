@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 folder, out = Path(sys.argv[1]), Path(sys.argv[2])
 out.mkdir(parents=True, exist_ok=True)
 agm, gui = str(folder / "agm.exe"), str(folder / "AgentManager.exe")
