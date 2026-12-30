@@ -148,7 +148,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
-- 2026-12-30: Release D. Checked in a browser with 33 click-through steps at 1280 px and screenshots at
+- 2026-12-30: Release D. Checked in a browser with 29 click-through steps at 1280 px and screenshots at
   390 px; the window itself is checked by the Windows build.
 - 2026-12-30: First live check on the owner's laptop. Claude Code 2.1.358 words `/usage` differently, so
   Claude read as unknown; fixed. agy's own error (account needs verifying) is now shown. When testing by
