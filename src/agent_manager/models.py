@@ -43,7 +43,7 @@ CLOCK_SKEW = timedelta(minutes=5)  # tolerated "measured in the future"
 class Window(BaseModel):
     """One quota window, normalised to 'fraction used' (0.0 - 1.0)."""
 
-    name: str  # "5h", "weekly", "monthly", or "model:<label>"
+    name: str  # "5h", "daily", "weekly", "monthly", or "model:<label>"
     used: float = Field(ge=0.0)
     resets_at: datetime | None = None
     length_seconds: int | None = None
@@ -95,7 +95,7 @@ class Window(BaseModel):
         )
 
 
-ProviderKind = Literal["subscription", "api"]
+ProviderKind = Literal["subscription", "api", "local"]  # local: no limit
 
 
 _NOT_A_FAMILY = {"weekly", "hour", "five", "limit", "model", "models", "and", "the"}
@@ -110,7 +110,7 @@ class Limits:
     """The windows one model draws from."""
 
     long: list[Window]  # what plans are made against; the provider-wide one first
-    short: Window | None  # the fullest 5-hour window that applies
+    short: Window | None  # the fullest 5-hour or daily window that applies
     certain: bool = True  # False: couldn't tell which one applies, so the fullest was assumed
 
 
@@ -146,10 +146,10 @@ class ProviderUsage(BaseModel):
             w = self._most_used(prefix)
             if w:
                 return w
-        return self.window("5h") or self._most_used("5h:")
+        return self.window("daily") or self.window("5h") or self._most_used("5h:")
 
     def short_window(self) -> Window | None:
-        return self.window("5h") or self._most_used("5h:")
+        return self.window("5h") or self.window("daily") or self._most_used("5h:")
 
     def _exact_model(self, model: str | None) -> Window | None:
         def norm(text: str) -> str:  # "gemini-4-hydrogen-high" ~ "Gemini 4 Hydrogen (High)"
@@ -176,7 +176,7 @@ class ProviderUsage(BaseModel):
             return [max(scoped, key=lambda w: w.used)], False
 
         long, long_ok = pick(["weekly", "monthly"], "weekly:")
-        short, short_ok = pick(["5h"], "5h:")
+        short, short_ok = pick(["5h", "daily"], "5h:")
         if not long:
             # Per-model entries are short windows; they only bound the plan when nothing longer does.
             exact = self._exact_model(model)
@@ -242,6 +242,7 @@ class Task(BaseModel):
     notes: str | None = None
     agent: str | None = None  # who is working on it; only while `doing`
     session: str | None = None  # which session of that agent, when it told us (MCP does)
+    started_at: datetime | None = None  # when this run of work began; only while `doing`
     created_at: datetime = Field(default_factory=now)
     done_at: datetime | None = None
     attempt: int = Field(default=1, ge=1)  # goes up each time finished or blocked work is reopened

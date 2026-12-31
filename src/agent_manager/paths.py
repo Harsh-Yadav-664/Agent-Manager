@@ -62,5 +62,9 @@ def manual_usage_file() -> Path:
     return state_dir() / "manual_usage.json"
 
 
+def reported_usage_file() -> Path:
+    return state_dir() / "reported_usage.json"
+
+
 def user_home() -> Path:
     return Path.home()

@@ -7,7 +7,7 @@ before changing behaviour. This file holds what those don't: how to work here an
 ## Dev loop (Windows, PowerShell)
 
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev]"   # never install outside the venv
+.\.venv\Scripts\python.exe -m pip install -e ".[dev,app]"   # never install outside the venv
 .\.venv\Scripts\python.exe -m pytest -q
 .\.venv\Scripts\ruff.exe check src tests; .\.venv\Scripts\ruff.exe format src tests
 .\.venv\Scripts\agm.exe doctor      # live check of every data source on this machine
@@ -27,7 +27,13 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
   quality label (exact / estimated / manual / unknown) and must never raise.
 - `planner.py` — deterministic planner (no LLM). Units are fractions of a provider's budget window.
 - `service.py` — shared ops for CLI, MCP and dashboard. Read plans through `current_plan()` only. `cli.py` (typer), `mcp_server.py`,
-  `dashboard.py` + `web/index.html`, `integrations.py` (Claude hook, repo linking, scheduler).
+  `dashboard.py` + `web/` (the app's screens: `app.js`, `app.css`), `integrations.py` (Claude hook, repo linking, scheduler),
+  `measure.py` (what a task cost), `alerts.py` (desktop notifications).
+- `agents.py` (agents people add: definitions, commands, sharing), `providers/custom.py` (their usage).
+  Ask "can it be started?" with `agents.can()`, never by comparing names.
+- `desktop.py` (window, tray), `appstate.py` (what the app remembers and can do), `settings.py` (config
+  edits that keep comments), `review.py`, `sessions.py` (which Claude sessions wait for the user), `providers/help.py` (what to do without a reading).
+- `packaging/` + `.github/workflows/app.yml`: the Windows installer and its install/update/uninstall test.
 - User data lives in `~/.agent-manager/` (override with `AGM_HOME`); tests isolate it.
 
 ## Hard rules
@@ -35,6 +41,7 @@ Commit only when tests and ruff pass. Push to `main` is fine for now (solo repo)
 - Never use subscription OAuth tokens against vendor cloud endpoints (Claude OAuth probe stays
   opt-in; never call Google Cloud Code with Antigravity's login). Local, read-only sources and the
   vendors' own CLIs only. See DATA_SOURCES.md.
+- Only the user may set an added agent's commands. No MCP tool may write `open`, `ask` or `usage`.
 - `rich` console output treats `[...]` as markup: print literal brackets with plain `print()` or
   `rich.markup.escape`.
 - Tests must never reach the real home: use the fixtures in `conftest.py`, and `monkeypatch.context()`

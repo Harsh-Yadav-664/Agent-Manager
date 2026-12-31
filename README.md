@@ -30,9 +30,17 @@ finish.
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
+![Today: every agent's week, and what to start with](docs/images/today.png)
+
 ## Install
 
-Requires Python 3.10+.
+**Windows app.** Download `AgentManager-Setup.exe`, open it, and answer three questions. It needs no
+Python, terminal or administrator rights. There is no release yet: each
+[Windows app build](https://github.com/Harsh-Yadav-664/Agent-Manager/actions/workflows/app.yml) has the
+installer under *Artifacts* (sign in to GitHub to download it). It isn't signed yet, so Windows may
+warn; choose *More info*, then *Run anyway*.
+
+**Any system, with Python 3.10+.**
 
 ```bash
 pipx install git+https://github.com/Harsh-Yadav-664/Agent-Manager
@@ -52,10 +60,31 @@ agm link ~/code/kaggle-comp -P kaggle      # agents in that repo now follow the 
 agm schedule install --at 09:00            # refresh every morning
 ```
 
-The **dashboard** (`agm dashboard`) shows what's left on every agent, today's plan with
-open/start/done buttons, a one-line add-task box, and an **Ask** box: type a one-off prompt and
-it goes to the agent with the most room (read-only, headless), or opens that agent in a new
-terminal. It runs locally on `127.0.0.1` only. From the terminal: `agm ask "..." --run`.
+The same screens as the app open in a browser with `agm dashboard`, on `127.0.0.1` only. For the window
+and tray icon, install with the `app` extra
+(`pipx install "agent-manager[app] @ git+https://github.com/Harsh-Yadav-664/Agent-Manager"`) and run `agm app`.
+
+## The app
+
+- **Today**: whether everything fits, each agent's week (used, planned, kept free) and what to start with.
+- **Tasks**, **Projects**, **Agents**: add and edit work, limit a project, link its folder, turn agents on
+  or off, and see what to do when one can't be read.
+- **Waiting for you** (optional): which Claude Code session needs your permission, hit its limit or finished.
+  It adds a background hook to Claude Code. Prompts and answers are never stored.
+- **Ask**: a one-off question goes to the agent that can spare the quota. It can read, not change files.
+- **Review**: what got finished this week, what is stuck, and where the quota went.
+- **Settings**: reserve, alerts and quiet hours, start with Windows, backups.
+
+Closing the window keeps it in the tray, where it can alert you. Uninstalling keeps your tasks and settings.
+
+## Desktop alerts
+
+In the app: Settings, Alerts. Without it:
+
+`agm alerts on` (Windows) checks every 15 minutes and notifies you when an agent hits its limit, when it
+is available again, and when a deadline is in trouble. Each is sent once. Quiet hours are 22:00 to 08:00;
+change them under `alerts:` in `config.yaml`. On macOS and Linux, keep `agm alerts watch` running.
+`agm alerts off` stops it. Nothing is sent off your computer.
 
 ## How agents use it
 
@@ -72,14 +101,23 @@ claude mcp add agent-manager -- agm mcp
 
 | MCP tool | What it does |
 |---|---|
-| `get_next_task(agent, project?)` | The next task assigned to this agent, with tier/model |
+| `get_next_task(agent, project?)` | The next task assigned to this agent, with tier/model, and any `held` by another session |
 | `report_progress(task_id, status, note?)` | `doing` / `done` / `blocked`; re-plans and returns the next task |
 | `get_plan(project?)` | The plan as Markdown |
 | `get_budget()` | Remaining quota per agent |
 | `add_task(...)` | Add a task |
+| `connect_agent(name, kind?)` | A tool we don't know adds itself, once you agree |
+| `report_usage(agent, windows?, spent_usd?)` | An added agent says how much it has used |
 
 Only the planner writes the plan. Agents read it and report back, so nobody pays tokens to
 re-explain what changed.
+
+### Use something else?
+
+Add any other coding agent, local model or paid API on the Agents screen or with `agm agent add`. GitHub
+Copilot, OpenCode, Aider, Grok Build and Ollama are ready-made. Tools can report their own usage with a
+command, a script or MCP, and you can share an agent you set up as a small text.
+See [docs/ADD_AN_AGENT.md](docs/ADD_AN_AGENT.md).
 
 ## Where the numbers come from
 
@@ -139,16 +177,23 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 | Command | |
 |---|---|
 | `agm plan` | Read usage, plan, write `PLAN.md` + `plan.json` |
-| `agm dashboard` | Local web UI |
+| `agm app` | The desktop app (`--hidden` starts it in the tray, `--stop` closes it) |
+| `agm dashboard` | The same screens in a browser |
 | `agm ask "..." [--tier low] [--run \| --open]` | Route a one-off prompt to the best agent; run it read-only or open a session |
 | `agm open <agent> [--task ID]` | Open an agent in a new terminal (in the task's repo) |
 | `agm next [-a codex] [--later]` | Next task that can start now; `--later` also offers work planned for later |
 | `agm start / done / block <id>` | Update a task (learns its real cost) |
+| `agm agent list / add / share / remove` | Any other agent, model or tool |
 | `agm usage [set/clear]` | Show or enter usage |
+| `agm usage report <agent>` | Take usage from a script, as JSON on standard input |
 | `agm doctor` | Check every data source and how to fix it |
 | `agm link <repo> -P <project>` | Wire a repo's agents to the plan |
 | `agm hook install claude` | Claude Code status line hook (keeps your existing one) |
 | `agm mcp` / `agm mcp config` | Run the MCP server / print client config |
+| `agm continue <id> [--with AGENT]` | Carry on with an interrupted task in another agent, with a short brief |
+| `agm backup` / `list` / `restore <name>` | Copies of your tasks, settings and history. One is made by itself before the first change of each day and after an update; the last 14 are kept |
+| `agm release <id>` | Put a task nobody is working on back in the queue |
+| `agm alerts on` / `off` / `status` | Desktop alerts for limits and deadlines |
 | `agm schedule install --at HH:MM` | Daily refresh (Task Scheduler on Windows, cron elsewhere) |
 | `agm schedule status` / `enable` | Is the daily refresh working / turn it back on |
 
@@ -165,8 +210,7 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 ## Roadmap
 
 Team mode (shared budgets, per-developer caps, hosted dashboard), an API routing proxy
-(LiteLLM / OpenRouter), more agents (Cursor, Copilot, Gemini CLI), desktop notifications and a
-tray app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
+(LiteLLM / OpenRouter), automatic usage for more agents and a phone app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
 and ideas not built yet (multiple accounts per tool, smarter quick-ask routing, ...).
 
 ## Development

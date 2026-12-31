@@ -23,6 +23,7 @@ from agent_manager.config import ProviderConfig
 from agent_manager.models import UTC, ProviderUsage, Quality, Window, now
 from agent_manager.providers import manual
 from agent_manager.providers._util import (
+    NO_WINDOW,
     parse_time,
     pct_to_fraction,
     tail_lines,
@@ -84,6 +85,7 @@ def read_app_server(binary: str, timeout: float = APP_SERVER_TIMEOUT) -> dict[st
         stderr=subprocess.DEVNULL,
         text=True,
         encoding="utf-8",
+        creationflags=NO_WINDOW,
     )
     lines: queue.Queue[str | None] = queue.Queue()
 

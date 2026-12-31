@@ -13,7 +13,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from agent_manager import store
+from agent_manager import agents, store
 from agent_manager.config import Config, ProviderConfig
 from agent_manager.models import TIER_ORDER, Freshness, ProviderUsage, Quality, Task, Window, now
 
@@ -22,6 +22,7 @@ UNKNOWN_SCORE = 0.02
 EXHAUSTED = 0.995  # vendors round, so 99.5% counts as nothing left
 EPSILON = 1e-9  # so 0.1 + 0.2 still fits in 0.3
 DUE_SOON = timedelta(days=3)
+LONG_RUNNING = timedelta(hours=24)  # in progress this long: more likely forgotten than still going
 MAX_MOVE_TRIES = 60  # each try is a full plan; keeps planning fast with long task lists
 
 Moves = dict[str, tuple[str, str]]  # task id -> (agent to use, title of the task it makes room for)
@@ -34,6 +35,7 @@ class Alert(BaseModel):
     level: Literal["critical", "warning", "info"]
     kind: str
     message: str
+    task_id: str | None = None  # set when it is about one task
 
 
 class Assignment(BaseModel):
@@ -48,8 +50,9 @@ class Assignment(BaseModel):
     provider_name: str
     model: str | None = None
     launch: str | None = None
+    can_open: bool = False  # Agent Manager can start this agent
     cost: float | None = None  # fraction of the provider window; None when usage unknown
-    cost_samples: int = 0  # clean measurements so far; below store.MIN_SAMPLES cost is a default
+    cost_samples: int = 0  # measurements so far; below store.MIN_SAMPLES cost is a default
     when: Literal["today", "this-window"]
     urgent: bool = False
     uses_reserve: bool = False
@@ -57,8 +60,14 @@ class Assignment(BaseModel):
     ready: bool = True  # False: the agent's short window is used up until `retry_at`
     retry_at: datetime | None = None
     in_progress: bool = False
+    started_at: datetime | None = None
     session: str | None = None  # the session working on it, if it told us
     reason: str
+
+
+class HeldTask(BaseModel):
+    task_id: str
+    title: str
 
 
 class NextTask(BaseModel):
@@ -68,6 +77,7 @@ class NextTask(BaseModel):
     task: Assignment | None = None  # only set when it can be started now
     message: str | None = None
     retry_at: datetime | None = None
+    held: list[HeldTask] = Field(default_factory=list)  # in progress in another session
 
 
 class Deferred(BaseModel):
@@ -102,12 +112,14 @@ class ProviderSummary(BaseModel):
     resets_at: datetime | None = None
     days_left: float | None = None
     short_used: float | None = None
+    short_name: str = "5-hour"
     short_resets_at: datetime | None = None
     pace: float | None = None  # used / elapsed; >1 = burning faster than even
     label: str | None = None
     notes: list[str] = Field(default_factory=list)
     windows: list[WindowView] = Field(default_factory=list)
     fetched_at: datetime | None = None
+    can_ask: bool = False  # Agent Manager can put a question to it
 
 
 class Plan(BaseModel):
@@ -138,9 +150,24 @@ class Plan(BaseModel):
         """What can start now. Work planned for later needs an explicit `pull_forward`.
 
         Later tasks were checked against the same caps and budgets as today's; only the daily pace
-        holds them back. With `session`, tasks that another session is working on are left out.
+        holds them back. With `session`, tasks that another session is working on are not offered
+        but listed in `held`: that session may have ended without reporting.
         """
+        step = self._next_step(provider, project, pull_forward, session)
+        step.held = [
+            HeldTask(task_id=a.task_id, title=a.title)
+            for a in self.today + self.this_window
+            if (not provider or a.provider == provider)
+            and (not project or a.project == project)
+            and session
+            and a.session
+            and a.session != session
+        ]
+        return step
 
+    def _next_step(
+        self, provider: str | None, project: str | None, pull_forward: bool, session: str | None
+    ) -> NextTask:
         def mine(items: list[Assignment]) -> list[Assignment]:
             return [
                 a
@@ -159,7 +186,7 @@ class Plan(BaseModel):
         if queue:
             times = [a.retry_at for a in queue if a.retry_at is not None]
             retry = min(times, default=None)
-            when = f"until {_clock(retry)}" if retry else "until its 5-hour window resets"
+            when = f"until {_clock(retry)}" if retry else "until its limit resets"
             return NextTask(
                 status="waiting",
                 message=f"'{queue[0].title}' is next, but {queue[0].provider_name} has no quota left "
@@ -177,6 +204,8 @@ class Plan(BaseModel):
 
 
 # ------------------------------------------------------------------ budget pools
+
+TIER_WORDS = {"low": "light", "mid": "standard", "high": "the hardest"}
 
 
 @dataclass
@@ -298,6 +327,8 @@ def task_cost(
 ) -> float:
     mult = config.costs.tier_multiplier.get(tier, 1.0)
     calib = store.calibration(provider, task.size)[0] if calibrated else 1.0
+    if cfg.kind == "local":
+        return 0.0  # runs here: nothing to use up
     if cfg.kind == "api":
         usd = config.costs.api_usd.get(task.size, 2.0) * mult
         budget = cfg.monthly_budget_usd or 0
@@ -421,7 +452,7 @@ def changes(before: Plan, after: Plan) -> list[Change]:
         elif new.uses_reserve and not old.uses_reserve:
             worse, effect = True, f"has to use the {new.provider_name} reserve"
         elif old.ready and not new.ready:
-            worse, effect = True, f"has to wait for {new.provider_name}'s 5-hour window"
+            worse, effect = True, f"has to wait until {new.provider_name}'s limit resets"
         elif old.confirmed and not new.confirmed:
             worse, effect = True, f"moves to {new.provider_name}, whose quota isn't confirmed"
         elif new.provider != old.provider:
@@ -466,6 +497,17 @@ def _plan_in_order(
             pool = route.tightest
             if _hard_ceiling(cfg, config) <= 0:
                 reasons.append(f"{prov}: its share of planned work is 0%")
+                continue
+            if pool.usage.details.get("not_here"):
+                reasons.append(f"{prov}: not found on this computer")
+                continue
+            if (
+                agents.is_custom(prov)
+                and cfg.models
+                and not cfg.models.get(task.tier)
+                and task.status != "doing"
+            ):
+                reasons.append(f"{prov}: has no model for {TIER_WORDS[task.tier]} work")
                 continue
             cost = task_cost(task, task.tier, prov, cfg, config)
             cap = config.project(task.project).cap_pct
@@ -539,6 +581,7 @@ def _plan_in_order(
                     Alert(
                         level="critical",
                         kind="deadline-at-risk",
+                        task_id=task.id,
                         message=f"'{task.title}' {_due(task, at)} but no agent can take it: "
                         f"{'; '.join(reasons) or 'no agent available'}{hint}",
                     )
@@ -582,9 +625,9 @@ def _plan_in_order(
             reason_bits.append(f"{pool.provider} usage unknown: ordered by priority only")
         if route.exhausted:
             until = f"until {_clock(route.retry_at)}" if route.retry_at else "for now"
-            reason_bits.append(f"5h window is used up {until}")
+            reason_bits.append(f"{_short(route.short)} window is used up {until}")
         elif route.hot:
-            reason_bits.append("5h window is hot: start after it cools")
+            reason_bits.append(f"{_short(route.short)} window is hot: start after it cools")
         confirmed = pool.usage.confirmed(at)
         if not confirmed and pool.known:
             reason_bits.append(f"quota not confirmed: {_doubt(pool.usage, at)}")
@@ -606,7 +649,8 @@ def _plan_in_order(
             provider=pool.provider,
             provider_name=cfg.display_name or pool.provider,
             model=model,
-            launch=cfg.launch.format(model=model) if cfg.launch and model else None,
+            launch=agents.launch_hint(cfg, model),
+            can_open=agents.can(pool.provider, cfg, "open"),
             cost=cost if pool.known else None,
             cost_samples=store.calibration(pool.provider, task.size)[1],
             when=when,
@@ -616,6 +660,7 @@ def _plan_in_order(
             ready=not route.exhausted,
             retry_at=route.retry_at,
             in_progress=task.status == "doing",
+            started_at=task.started_at,
             session=task.session,
             reason=", ".join(reason_bits),
         )
@@ -630,10 +675,15 @@ def _plan_in_order(
             )
 
     _deadline_alerts(plan, config, tasks, at)
+    _long_running_alerts(plan, at)
     _summaries(plan, pools, config, at)
     _window_alerts(plan, pools, config, at)
     _sort_alerts(plan)
     return plan
+
+
+def _short(window: Window | None) -> str:
+    return "daily" if window and window.name == "daily" else "5-hour"
 
 
 def _which(pool: Pool, route: Route) -> str:
@@ -680,7 +730,22 @@ def _deadline_alerts(plan: Plan, config: Config, tasks: list[Task], at: datetime
                 Alert(
                     level=level,
                     kind="overdue" if urgency == 0 else "deadline-at-risk",
+                    task_id=task.id,
                     message=f"'{task.title}' {_due(task, at)} {problem}.",
+                )
+            )
+
+
+def _long_running_alerts(plan: Plan, at: datetime) -> None:
+    for a in plan.today + plan.this_window:
+        if a.in_progress and a.started_at is not None and at - a.started_at >= LONG_RUNNING:
+            plan.alerts.append(
+                Alert(
+                    level="info",
+                    kind="long-running",
+                    task_id=a.task_id,
+                    message=f"'{a.title}' has been in progress for {fmt_age(at - a.started_at)}. If the "
+                    f"session has ended, open it again or run `agm release {a.task_id}`.",
                 )
             )
 
@@ -734,6 +799,7 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
                 provider=name,
                 name=cfg.display_name or name,
                 kind=cfg.kind,
+                can_ask=agents.can(name, cfg, "ask"),
                 quality=usage.quality.value,
                 freshness=fresh.value,
                 source=usage.source,
@@ -745,6 +811,7 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
                 resets_at=w.resets_at if w else None,
                 days_left=main.days_left if w else None,
                 short_used=short.used if short else None,
+                short_name=_short(short),
                 short_resets_at=short.resets_at if short else None,
                 pace=pace,
                 label=w.label if w else None,
@@ -767,6 +834,16 @@ def _summaries(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
 def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> None:
     week = config.week
     for s in plan.providers:
+        if pools.usages.get(s.provider) and pools.usages[s.provider].details.get("not_here"):
+            plan.alerts.append(
+                Alert(
+                    level="info",
+                    kind="agent-missing",
+                    message=f"{s.name} wasn't found on this computer, so it gets no tasks. Install it, "
+                    f"or set `enabled: false` for {s.provider} in config.yaml.",
+                )
+            )
+            continue
         if s.quality == Quality.UNKNOWN.value:
             plan.alerts.append(
                 Alert(
@@ -792,7 +869,7 @@ def _window_alerts(plan: Plan, pools: _Pools, config: Config, at: datetime) -> N
                 Alert(
                     level="warning",
                     kind="short-window-hot",
-                    message=f"{s.name}: 5-hour window at {s.short_used * 100:.0f}% (resets {when}). "
+                    message=f"{s.name}: {s.short_name} window at {s.short_used * 100:.0f}% (resets {when}). "
                     "Use another agent for new work until then.",
                 )
             )

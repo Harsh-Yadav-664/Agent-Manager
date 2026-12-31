@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import time
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -23,6 +24,10 @@ class ProviderConfig(BaseModel):
     models: dict[str, str] = Field(default_factory=dict)
     # launch hint, {model} is replaced, e.g. "claude --model {model}"
     launch: str | None = None
+    # Agents people add themselves (see agents.py). One command line each, run without a shell.
+    open: str | None = None  # start a session: {model}, {prompt} and {folder} are filled in
+    ask: str | None = None  # one question, answered without changing files: {model}, {prompt}
+    usage: str | None = None  # prints how much is used, as in docs/ADD_AN_AGENT.md
     # subscription-only
     allow_oauth_probe: bool = False  # Claude: opt-in, see docs/DATA_SOURCES.md
     use_cli: bool = True  # read usage from the vendor CLI (claude/agy /usage) when apps are closed
@@ -69,6 +74,25 @@ class CostsConfig(BaseModel):
     )
 
 
+class AlertsConfig(BaseModel):
+    """`agm alerts`: no notifications between these local times. Equal times mean never quiet."""
+
+    quiet_from: time = time(22, 0)
+    quiet_to: time = time(8, 0)
+
+    @field_validator("quiet_from", "quiet_to", mode="before")
+    @classmethod
+    def _clock(cls, v: Any) -> Any:
+        if isinstance(v, int):  # YAML reads an unquoted 22:00 as 22 * 60 + 0
+            return time(v // 60, v % 60) if 0 <= v < 24 * 60 else str(v)
+        return v
+
+    def quiet_at(self, t: time) -> bool:
+        if self.quiet_from <= self.quiet_to:
+            return self.quiet_from <= t < self.quiet_to
+        return t >= self.quiet_from or t < self.quiet_to
+
+
 class Config(BaseModel):
     version: int = 1
     planner: Literal["deadline-first"] = "deadline-first"
@@ -76,6 +100,7 @@ class Config(BaseModel):
     providers: dict[str, ProviderConfig] = Field(default_factory=dict)
     projects: dict[str, ProjectConfig] = Field(default_factory=dict)
     costs: CostsConfig = Field(default_factory=CostsConfig)
+    alerts: AlertsConfig = Field(default_factory=AlertsConfig)
 
     def enabled_providers(self) -> dict[str, ProviderConfig]:
         return {k: v for k, v in self.providers.items() if v.enabled}
@@ -179,6 +204,10 @@ costs:
   subscription: {S: 0.02, M: 0.06, L: 0.15, XL: 0.30}  # share of a weekly window at mid tier
   api_usd: {S: 0.5, M: 2, L: 6, XL: 15}                # USD per task at mid tier
   tier_multiplier: {low: 0.35, mid: 1.0, high: 1.8}
+
+alerts:                    # turn on with `agm alerts on`
+  quiet_from: "22:00"
+  quiet_to: "08:00"
 """
 
 
@@ -188,7 +217,13 @@ def load(path: Path | None = None) -> Config:
     if not path.exists():
         _merge_links(cfg)
         return cfg
-    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    return parse(path.read_text(encoding="utf-8"))
+
+
+def parse(text: str) -> Config:
+    """The settings in `text`, on top of the defaults."""
+    cfg = default_config()
+    raw = yaml.safe_load(text) or {}
     user = Config.model_validate({k: v for k, v in raw.items() if k != "providers"})
     providers = dict(cfg.providers)
     for name, pdata in (raw.get("providers") or {}).items():

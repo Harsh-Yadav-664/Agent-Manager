@@ -16,7 +16,7 @@ from typing import IO, Any
 
 from pydantic import BaseModel, Field
 
-from agent_manager import paths
+from agent_manager import backup, paths
 from agent_manager.models import ProviderUsage, now
 
 
@@ -28,12 +28,16 @@ def read_json(path: Path, default: Any = None) -> Any:
 
 
 def write_text(path: Path, text: str) -> None:
+    write_bytes(path, text.replace("\n", os.linesep).encode("utf-8"))
+
+
+def write_bytes(path: Path, data: bytes) -> None:
     """Atomic write so a crash or concurrent reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name, suffix=".tmp")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
         _replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -78,6 +82,7 @@ def locked(timeout: float = 10.0) -> Iterator[None]:
             time.sleep(0.02)
         _held.depth = 1
         try:
+            backup.create_if_due()
             yield
         finally:
             _held.depth = 0
@@ -139,7 +144,9 @@ def load_usage() -> list[ProviderUsage]:
 
 
 CLEAN = "clean"
-MIN_SAMPLES = 5  # clean measurements before they replace the default task costs
+FROM_LOGS = "from local logs"  # the agent's own token counts for the task's folder
+TEACHES = (CLEAN, FROM_LOGS)
+MIN_SAMPLES = 5  # measurements before they replace the default task costs
 
 
 class LedgerEntry(BaseModel):
@@ -153,7 +160,7 @@ class LedgerEntry(BaseModel):
     status: str  # done | blocked | progress
     planned_cost: float | None = None  # fraction of the provider budget window
     actual_cost: float | None = None  # measured fraction (usage delta), if known
-    sample: str | None = None  # CLEAN, or why actual_cost couldn't be measured
+    sample: str | None = None  # CLEAN, FROM_LOGS, or why actual_cost couldn't be measured
     note: str | None = None
 
 
@@ -217,17 +224,17 @@ def project_spend(project: str, provider: str, since: datetime | None) -> float:
 
 
 def calibration(provider: str, size: str | None = None) -> tuple[float, int]:
-    """(median actual/planned ratio, clean samples behind it) from finished tasks.
+    """(median actual/planned ratio, samples behind it) from finished tasks.
 
     Prefers tasks of the same size, then all sizes. With too few of either the ratio is 1.0, and
-    the count says how many clean samples there are so far.
+    the count says how many samples there are so far.
     """
     done = [
         e
         for e in attempts(now() - timedelta(days=60))
         if e.provider == provider
         and e.status == "done"  # blocked work says nothing about the cost of finishing
-        and e.sample == CLEAN
+        and e.sample in TEACHES
         and e.actual_cost is not None
         and e.planned_cost
     ]
@@ -257,3 +264,25 @@ def clear_manual(provider: str) -> None:
     cur = read_json(paths.manual_usage_file(), {}) or {}
     cur.pop(provider, None)
     write_json(paths.manual_usage_file(), cur)
+
+
+# ---------------------------------------------------------------- reported usage
+
+
+def set_report(provider: str, report: dict[str, Any], by: str) -> None:
+    """What a script (`by="script"`) or the agent itself (`by="agent"`) says is used."""
+    with locked():
+        cur = read_json(paths.reported_usage_file(), {}) or {}
+        cur[provider] = {"report": report, "by": by, "at": now().isoformat()}
+        write_json(paths.reported_usage_file(), cur)
+
+
+def get_report(provider: str) -> dict[str, Any] | None:
+    return (read_json(paths.reported_usage_file(), {}) or {}).get(provider)
+
+
+def clear_report(provider: str) -> None:
+    with locked():
+        cur = read_json(paths.reported_usage_file(), {}) or {}
+        if cur.pop(provider, None) is not None:
+            write_json(paths.reported_usage_file(), cur)

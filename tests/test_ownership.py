@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from datetime import timedelta
 
 import pytest
 from typer.testing import CliRunner
 
-from agent_manager import launcher, mcp_server, service, store, tasks
+from agent_manager import collector, launcher, mcp_server, service, store, tasks
 from agent_manager.cli import app
 from agent_manager.models import Task
 from agent_manager.planner import make_plan
@@ -78,6 +79,32 @@ def test_another_agent_cannot_start_a_running_task_unless_told_to(task):
     assert (t.agent, t.session) == ("codex", "s3")
 
 
+def test_a_claim_that_names_no_agent_is_still_exclusive(task):
+    service.start_task(task.id, session="s1")
+    assert tasks.load()[0].agent is None
+    with pytest.raises(service.TaskTaken, match="another agent session"):
+        service.start_task(task.id, session="s2")
+    with pytest.raises(service.TaskTaken):
+        service.start_task(task.id, "claude", "s2")
+    assert service.start_task(task.id, "claude", "s1").agent == "claude"
+
+
+def test_opening_a_task_a_session_is_on_needs_a_take_over(monkeypatch, task):
+    opened = []
+
+    def open_session(agent, *a):
+        opened.append(agent)
+        return launcher.RunResult(agent, True, "opened", 0, "")
+
+    monkeypatch.setattr(launcher, "open_session", open_session)
+    service.start_task(task.id, "claude", "s1")
+    with pytest.raises(service.TaskTaken):
+        service.open_task(task.id, "claude", None)
+    assert not opened and tasks.load()[0].session == "s1"
+    service.open_task(task.id, "claude", None, take_over=True)
+    assert opened == ["claude"] and tasks.load()[0].session is None
+
+
 def test_a_session_can_claim_what_the_user_opened_for_it(task):
     service.start_task(task.id, "claude")
     assert service.start_task(task.id, "claude", "s1").session == "s1"
@@ -120,7 +147,12 @@ def test_next_skips_what_another_session_is_doing():
     free = Task(title="free")
     plan = make_plan(make_config(("claude",)), [sub_usage("claude", 0.0, 3)], [mine, free], NOW)
     assert plan.next_step("claude", session="s1").task.title == "mine"
-    assert plan.next_step("claude", session="s2").task.title == "free"
+    other = plan.next_step("claude", session="s2")
+    assert other.task.title == "free"
+    # After a crash or restart this is the only sign that the work was left unfinished.
+    assert [h.title for h in other.held] == ["mine"]
+    assert not plan.next_step("claude", session="s1").held
+    assert not plan.next_step("codex", session="s2").held
 
 
 @pytest.mark.parametrize("fails", ["raises", "not opened"])
@@ -159,3 +191,29 @@ def test_cli_start_explains_and_can_take_over(task):
 def test_an_unclaimed_task_adds_nothing_to_the_file(task):
     text = store.paths.tasks_file().read_text(encoding="utf-8")
     assert "session" not in text and "agent:" not in text
+
+
+def test_work_in_progress_for_a_day_is_pointed_out_and_can_be_released(task):
+    t = service.start_task(task.id, "claude", "s1")
+    first = t.started_at
+    assert first and service.start_task(task.id, "claude", "s1").started_at == first
+    usages = [sub_usage("claude", 0.0, 9)]
+
+    def kinds(after):
+        t.started_at = NOW - after
+        p = make_plan(make_config(("claude",)), usages, [t], NOW)
+        assert p.today[0].started_at == t.started_at
+        return [a.kind for a in p.alerts if a.task_id == t.id]
+
+    assert kinds(timedelta(hours=23)) == [] and kinds(timedelta(hours=25)) == ["long-running"]
+    assert CliRunner().invoke(app, ["release", task.id]).exit_code == 0
+    assert tasks.load() == [task]
+    assert CliRunner().invoke(app, ["release", task.id]).exit_code == 1
+
+
+def test_a_plan_expires_when_a_task_becomes_long_running(monkeypatch, task):
+    monkeypatch.setattr(collector, "needs_refresh", lambda *a: False)
+    usages = [sub_usage("claude", 0.0, 9)]
+    t = task.model_copy(update={"status": "doing", "started_at": NOW - timedelta(hours=23.9)})
+    until = service._valid_until(make_config(("claude",)), usages, [t], NOW)
+    assert until == t.started_at + timedelta(hours=24)

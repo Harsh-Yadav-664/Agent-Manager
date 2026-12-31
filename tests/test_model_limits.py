@@ -6,9 +6,10 @@ from datetime import timedelta
 
 import pytest
 
+from agent_manager import collector, launcher
 from agent_manager.models import ProviderUsage, Quality, Task, Window
 from agent_manager.planner import make_plan
-from tests.conftest import NOW, WEEK, make_config
+from tests.conftest import NOW, WEEK, make_config, sub_usage
 
 
 def usage(provider, **windows):
@@ -96,3 +97,23 @@ def test_a_reset_on_any_limit_asks_for_a_new_reading():
 def test_everything_used_up_defers_the_task():
     p = plan(usage("claude", weekly=1.0, h5=1.0), Task(title="x"))
     assert not p.today and p.deferred
+
+
+@pytest.mark.parametrize("cli, placed", [(None, False), ("codex.exe", True)])
+def test_an_agent_that_is_not_here_gets_no_tasks(monkeypatch, cli, placed):
+    def unreadable(name, cfg):
+        return ProviderUsage(provider=name)
+
+    monkeypatch.setattr(collector, "collector_for", lambda name, cfg: unreadable)
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: cli)
+    cfg = make_config(("codex",))
+    p = make_plan(cfg, collector.collect(cfg), [Task(title="x")])
+    assert bool(p.today) == placed
+    assert any(a.kind == "agent-missing" for a in p.alerts) != placed
+
+
+def test_a_reading_is_enough_without_a_cli(monkeypatch):
+    monkeypatch.setattr(collector, "collector_for", lambda *a: lambda *b: sub_usage("codex", 0, 3))
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: None)
+    cfg = make_config(("codex",))
+    assert make_plan(cfg, collector.collect(cfg), [Task(title="x")], NOW).today

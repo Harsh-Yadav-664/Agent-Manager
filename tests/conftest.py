@@ -10,7 +10,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from agent_manager import paths
+from agent_manager import launcher, paths
 from agent_manager.config import Config, ProjectConfig, default_config
 from agent_manager.models import ProviderUsage, Quality, Window
 
@@ -41,6 +41,8 @@ def isolated_home(tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.delenv("CODEX_HOME", raising=False)
     monkeypatch.setenv("AGM_DISABLE_CLI_PROBES", "1")  # never run the real claude / agy
+    # The same agents on every machine, whatever is installed on it.
+    monkeypatch.setattr(launcher, "find_binary", lambda agent: f"/fake/{agent}")
     (tmp_path / "agm" / "state").mkdir(parents=True)
     return home
 

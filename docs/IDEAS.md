@@ -110,5 +110,5 @@ Open:
   `enabled: false`, or per-task `--agent`. (`preferred_agents` only boosts, it doesn't exclude.)
 - **Model names drift** (Antigravity renamed models): read `agy models` / `claude` model list
   at `agm init`/`doctor` and warn when config names don't exist.
-- **Tray / menu-bar app** with the three "% left" numbers and notifications (roadmap).
+- **Tray / menu-bar app** with the three "% left" numbers (roadmap). Notifications: done, `agm alerts`.
 - **Team mode**, **API routing proxy** — see `SPEC.md`.

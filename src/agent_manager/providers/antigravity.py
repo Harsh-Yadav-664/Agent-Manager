@@ -28,7 +28,14 @@ from agent_manager import paths
 from agent_manager.config import ProviderConfig
 from agent_manager.models import ProviderUsage, Quality, Window, now
 from agent_manager.providers import manual
-from agent_manager.providers._util import FIVE_HOURS, WEEK, cli_probes_enabled, dig, parse_time
+from agent_manager.providers._util import (
+    FIVE_HOURS,
+    NO_WINDOW,
+    WEEK,
+    cli_probes_enabled,
+    dig,
+    parse_time,
+)
 
 AGY_TIMEOUT = 40
 RPC_PREFIX = "/exa.language_server_pb.LanguageServerService/"
@@ -399,6 +406,7 @@ def from_agy_cli(at: datetime) -> ProviderUsage | None:
         errors="replace",
         timeout=AGY_TIMEOUT,
         env=env,
+        creationflags=NO_WINDOW,
         check=False,
     )
     text = out.stdout.strip()

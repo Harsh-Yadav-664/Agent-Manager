@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import json
+import platform
 import re
+import subprocess
 import sys
+import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -14,10 +17,23 @@ from pydantic import ValidationError
 from rich.console import Console
 from rich.table import Table
 
-from agent_manager import __version__, collector, integrations, paths, render, service, store
+from agent_manager import (
+    __version__,
+    agents,
+    alerts,
+    backup,
+    collector,
+    integrations,
+    launcher,
+    paths,
+    render,
+    service,
+    store,
+)
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task, now
+from agent_manager.providers.help import fix, fix_added
 
 app = typer.Typer(
     help="Plan your AI agents' quota around deadlines and priorities.",
@@ -27,12 +43,18 @@ app = typer.Typer(
 task_app = typer.Typer(help="Add, list and edit tasks.", no_args_is_help=True)
 usage_app = typer.Typer(help="Show or set usage readings.", invoke_without_command=True)
 hook_app = typer.Typer(help="Agent hooks (Claude Code status line).", no_args_is_help=True)
+alerts_app = typer.Typer(help="Desktop alerts: limits and deadlines.", no_args_is_help=True)
+backup_app = typer.Typer(help="Back up and restore your tasks, settings and history.")
 schedule_app = typer.Typer(help="Run `agm plan` daily via the OS scheduler.", no_args_is_help=True)
 mcp_app = typer.Typer(help="MCP server for agents.", invoke_without_command=True)
+agent_app = typer.Typer(help="Add any other agent, model or tool.", no_args_is_help=True)
 app.add_typer(task_app, name="task")
+app.add_typer(agent_app, name="agent")
 app.add_typer(usage_app, name="usage")
 app.add_typer(hook_app, name="hook")
 app.add_typer(schedule_app, name="schedule")
+app.add_typer(backup_app, name="backup")
+app.add_typer(alerts_app, name="alerts")
 app.add_typer(mcp_app, name="mcp")
 
 console = Console()
@@ -192,6 +214,77 @@ def start(
     console.print(f"Started {t.id}: {t.title}")
 
 
+@app.command("continue")
+def continue_task(
+    task_id: str,
+    agent: str | None = typer.Option(None, "--with", "-w", help="Default: the best one now."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask."),
+) -> None:
+    """Carry on with a task in another agent, for example when the first hit its limit."""
+    try:
+        r = service.route_continue(task_id, agent)
+        if not r["ok"]:
+            print("Can't continue it elsewhere: " + "; ".join(r["reasons"]))
+            raise typer.Exit(1)
+        print(f"{r['name']} would get this brief:\n\n{r['brief']}\n")
+        for line in r["warnings"]:
+            print(f"! {line}.")
+        for x in r["affected"]:
+            print(f"  - '{x['title']}' {x['effect']}")
+        if not yes and not typer.confirm(f"Open {r['name']} with it?"):
+            raise typer.Exit(1)
+        out = service.open_task(task_id, r["agent"], r["model"], r["brief"], take_over=True)
+    except (KeyError, FileNotFoundError, service.PlanUnavailable) as exc:
+        print(exc)
+        raise typer.Exit(1) from exc
+    print(out.output)
+
+
+@backup_app.callback(invoke_without_command=True)
+def backup_main(ctx: typer.Context) -> None:
+    """Without a subcommand: make a backup now. One is also made before the first change each day."""
+    if ctx.invoked_subcommand is None:
+        with store.locked():
+            name = backup.create()
+        print(f"Saved {name} in {backup.folder()}" if name else "There is nothing to back up yet.")
+
+
+@backup_app.command("list")
+def backup_list() -> None:
+    """The backups you can restore, newest first."""
+    print("\n".join(reversed(backup.names())) or "No backups yet.")
+
+
+@backup_app.command("restore")
+def backup_restore(
+    name: str = typer.Argument(..., help="A name from `agm backup list`."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask."),
+) -> None:
+    """Put your tasks, settings and history back as they were in a backup."""
+    if name not in backup.names():
+        print(f"No backup named {name}. `agm backup list` shows them.")
+        raise typer.Exit(1)
+    if not yes and not typer.confirm(f"Replace your tasks, settings and history with {name}?"):
+        raise typer.Exit(1)
+    before = backup.restore(name)
+    print(f"Restored {name}." + (f" What you had is saved as {before}." if before else ""))
+    _replan()
+
+
+@app.command()
+def release(task_id: str) -> None:
+    """Put a task in progress back in the queue, because nobody is working on it any more."""
+    task = tasks_mod.find(tasks_mod.load(), task_id)
+    if task is None:
+        raise typer.BadParameter(f"no task {task_id}")
+    if task.status != "doing":
+        print(f"{task.id} is not in progress.")
+        raise typer.Exit(1)
+    tasks_mod.update(task.id, status="todo")
+    print(f"{task.id} is back in the queue.")
+    _replan()
+
+
 @app.command()
 def done(
     task_id: str,
@@ -228,15 +321,40 @@ def dashboard(
     serve(port=port, open_browser=not no_open)
 
 
+@app.command("app")
+def desktop_app(
+    hidden: bool = typer.Option(False, "--hidden", help="Start in the tray."),
+    stop: bool = typer.Option(False, "--stop", help="Close the running app."),
+    uninstall: bool = typer.Option(False, "--prepare-uninstall", hidden=True),
+    smoke_test: Path | None = typer.Option(None, "--smoke-test", hidden=True),
+) -> None:
+    """Open the desktop app: its own window and a tray icon."""
+    from agent_manager import appstate, desktop, sessions
+
+    paths.ensure_home()
+    if stop or uninstall:
+        try:
+            closed, ended = desktop.stop_running(), desktop.end_other_copies()
+        except Exception as exc:  # the installer runs this with nobody watching
+            desktop.log_error()
+            raise typer.Exit(1) from exc
+        print(f"app closed: {'yes' if closed else 'no'}; other copies ended: {ended}")
+    if uninstall:
+        for what in [
+            *integrations.forget_this_copy(),
+            *sessions.forget_this_copy(),
+            *appstate.forget_this_copy(),
+        ]:
+            print(f"removed: {what}")
+    if not (stop or uninstall):
+        raise typer.Exit(desktop.run(hidden, smoke_test))
+
+
 @app.command()
 def link(repo: Path, project: str = typer.Option(..., "--project", "-P")) -> None:
     """Link a repo to a project: writes .agent-manager/PLAN.md there and points AGENTS.md at it."""
     paths.ensure_home()
-    changed = integrations.link_repo(repo, project)
-    links_path = paths.links_file()
-    links = store.read_json(links_path, {}) or {}
-    links[project] = str(repo.expanduser().resolve())
-    store.write_json(links_path, links)
+    changed = service.link_project(repo, project)
     service.build_plan(refresh=False)
     for c in changed:
         console.print(f"  updated {c}")
@@ -257,22 +375,21 @@ def doctor() -> None:
         label = render.data_label(u.quality.value, u.freshness(now()).value, u.fetched_at)
         t.add_row(u.provider, label, u.source, notes)
     console.print(t)
-    hints = {
-        "claude": "Run `agm hook install claude`, then use Claude Code once; or "
-        "`agm usage set claude --weekly 40 --resets 'sat 18:00'`.",
-        "codex": "Install the Codex CLI and sign in, or run one Codex session.",
-        "antigravity": "Open Antigravity (the local language server must be running), or "
-        "`agm usage set antigravity --weekly 30 --resets '3d'`.",
-        "anthropic-api": "Set ANTHROPIC_ADMIN_KEY (org Admin key) or `agm usage set anthropic-api --spent 12`.",
-        "openai-api": "Set OPENAI_ADMIN_KEY or `agm usage set openai-api --spent 12`.",
-    }
     health = integrations.schedule_health()
     color = {"ok": "green", "unknown": "dim"}.get(health.state, "yellow")
     console.print(f"[{color}]schedule[/{color}]: ", end="")
     print(health.message + ("" if health.state == "ok" else " See `agm schedule status`."))
     for u in usages:
-        if u.quality.value in ("unknown", "estimated") and u.provider in hints:
-            console.print(f"[yellow]{u.provider}[/yellow]: {hints[u.provider]}")
+        here = launcher.find_binary(u.provider) is not None
+        if u.confirmed(now()):
+            continue
+        if agents.is_custom(u.provider):
+            step = fix_added(cfg.providers[u.provider], u.errors, here)
+        else:
+            step = fix(u.provider, u.errors, here and u.provider in launcher.AGENTS)
+        if step:
+            console.print(f"[yellow]{u.provider}[/yellow]: {step}")
+            console.print(f"  By hand: agm usage set {u.provider} --help", style="dim")
 
 
 @app.command()
@@ -285,9 +402,8 @@ def ask(
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask, even if planned work moves."),
 ) -> None:
     """Route a one-off prompt to the agent with the most room, and optionally run it."""
-    from agent_manager import launcher
-
-    route = service.route_ask(prompt, tier=tier, agent=agent)
+    use = "open" if open_ and not run else "ask"
+    route = service.route_ask(prompt, tier=tier, agent=agent, use=use)
     if not route.get("ok"):
         console.print("[red]No agent available:[/red] " + "; ".join(route.get("reasons", [])))
         raise typer.Exit(1)
@@ -311,7 +427,7 @@ def ask(
     if (run or open_) and route["needs_confirmation"] and not yes:
         if not typer.confirm("Go ahead anyway?"):
             raise typer.Exit(1)
-        same, _ = service.check_ask(prompt, tier, str(route["agent"]), str(route["token"]))
+        same, _ = service.check_ask(prompt, tier, str(route["agent"]), str(route["token"]), use)
         if not same:
             print("The plan changed while you decided. Nothing was run; ask again.")
             raise typer.Exit(1)
@@ -336,11 +452,11 @@ def open_agent(
     take_over: bool = typer.Option(False, "--take-over", help=TAKE_OVER),
 ) -> None:
     """Open an agent in a new terminal window (Windows), optionally on a task."""
-    from agent_manager import launcher
-
     cfg = config_mod.load()
-    if agent not in launcher.AGENTS:
-        raise typer.BadParameter(f"one of {', '.join(launcher.AGENTS)}")
+    agent = agents.resolve(cfg, agent) or agent
+    can = [n for n, p in cfg.providers.items() if agents.can(n, p, "open")]
+    if agent not in can:
+        raise typer.BadParameter(f"one of {', '.join(can)}")
     if task_id:
         task = tasks_mod.find(tasks_mod.load(), task_id)
         if task is None:
@@ -509,11 +625,126 @@ def usage_set(
     console.print(f"Saved manual reading for {provider}.")
 
 
+@usage_app.command("report")
+def usage_report(agent: str) -> None:
+    """Send usage from a script: reads JSON from standard input (docs/ADD_AN_AGENT.md)."""
+    from agent_manager.providers import custom
+
+    paths.ensure_home()
+    try:
+        report = custom.parse(sys.stdin.read().lstrip("\ufeff"))
+        service.report_usage(agent, report.model_dump(mode="json", exclude_none=True), "script")
+    except (KeyError, ValueError) as exc:
+        print(exc.args[0] if isinstance(exc, KeyError) else exc, file=sys.stderr)
+        raise typer.Exit(1) from exc
+    print(f"Saved usage for {agent}.")
+
+
 @usage_app.command("clear")
 def usage_clear(provider: str) -> None:
     """Remove a manual reading."""
     store.clear_manual(provider)
     console.print(f"Cleared manual reading for {provider}.")
+
+
+# ------------------------------------------------------------------ added agents
+
+
+def _show_definition(d: agents.Definition) -> None:
+    models = ", ".join(f"{k}: {v}" for k, v in d.models.items())
+    for label, value in (
+        ("Name", d.name),
+        ("Kind", d.kind),
+        ("Models", models),
+        ("Opens with", d.open),
+        ("Asks with", d.ask),
+        ("Reads usage with", d.usage),
+    ):
+        if value:
+            print(f"  {label}: {value}")
+
+
+@agent_app.command("list")
+def agent_list() -> None:
+    """Every agent, and the ready-made ones you can add."""
+    cfg = config_mod.load()
+    for name, p in cfg.providers.items():
+        kind = "added" if agents.is_custom(name) else "built in"
+        print(f"{name:<16} {p.display_name or name} ({kind}{'' if p.enabled else ', off'})")
+    print("\nReady-made: " + ", ".join(agents.PRESETS))
+    print("Add one: agm agent add --preset ollama. Any other: agm agent add --help")
+
+
+@agent_app.command("add")
+def agent_add(
+    name: str | None = typer.Argument(None, help="What to call it."),
+    preset: str | None = typer.Option(None, help="Start from a ready-made one."),
+    file: Path | None = typer.Option(None, "--file", help="Start from a shared agent."),
+    kind: str | None = typer.Option(None, help="subscription | api | local (no limit)"),
+    model: list[str] = typer.Option([], help="low=NAME, mid=NAME or high=NAME (repeatable)."),
+    open_: str | None = typer.Option(None, "--open", help='"tool --model {model} {prompt}"'),
+    ask_: str | None = typer.Option(None, "--ask", help="One question; must not change files."),
+    usage: str | None = typer.Option(None, help="Command that prints usage as JSON."),
+    budget: float | None = typer.Option(None, help="Monthly budget in USD (api)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before saving."),
+) -> None:
+    """Add an agent, model or tool that isn't built in."""
+    try:
+        if preset is not None and preset not in agents.PRESETS:
+            raise ValueError(f"ready-made agents: {', '.join(agents.PRESETS)}")
+        base: dict = {}
+        if preset:
+            base = agents.PRESETS[preset].model_dump(exclude_none=True)
+        elif file:
+            shared = agents.parse_shared(file.read_text(encoding="utf-8-sig"))
+            base = shared.model_dump(exclude_none=True)
+        given = dict(name=name, kind=kind, open=open_, ask=ask_, usage=usage)
+        given["monthly_budget_usd"] = budget
+        base.update({k: v for k, v in given.items() if v is not None})
+        for entry in model:
+            tier, sep, value = entry.partition("=")
+            if not sep:
+                raise ValueError("write a model as low=NAME, mid=NAME or high=NAME")
+            base["models"] = {**base.get("models", {}), tier: value}
+        if not base.get("name"):
+            raise ValueError("give it a name")
+        definition = agents.Definition.model_validate(base)
+        _show_definition(definition)
+        if not yes and not typer.confirm("Add this agent?"):
+            raise typer.Exit(1)
+        paths.ensure_home()
+        config_mod.write_default()
+        added = agents.save(definition)
+    except ValidationError as exc:
+        print(agents.plain(exc), file=sys.stderr)
+        raise typer.Exit(1) from exc
+    except (ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        raise typer.Exit(1) from exc
+    service.reread(added)
+    print(f"Added {definition.name} as '{added}'.")
+
+
+@agent_app.command("remove")
+def agent_remove(name: str) -> None:
+    """Remove an agent you added."""
+    try:
+        agents.remove(agents.resolve(config_mod.load(), name) or name)
+    except (KeyError, ValueError) as exc:
+        print(exc.args[0], file=sys.stderr)
+        raise typer.Exit(1) from exc
+    service.replan()
+    print(f"Removed {name}.")
+
+
+@agent_app.command("share")
+def agent_share(name: str) -> None:
+    """Print an agent you added, for someone else to add with --file."""
+    try:
+        print(agents.shared(agents.resolve(config_mod.load(), name) or name), end="")
+    except (KeyError, ValueError) as exc:
+        print(exc.args[0], file=sys.stderr)
+        raise typer.Exit(1) from exc
 
 
 # ------------------------------------------------------------------ hooks
@@ -552,6 +783,19 @@ def hook_claude_statusline() -> None:
         bits.append(f"{'next' if nxt.confirmed else 'next (unconfirmed)'}: {nxt.title[:40]}")
     model = (payload.get("model") or {}).get("display_name")
     print(" · ".join(([model] if model else []) + bits))
+
+
+@hook_app.command("claude-event", hidden=True)
+def hook_claude_event() -> None:
+    """Claude Code runs this when a session starts, asks, stops or ends. Always succeeds."""
+    from agent_manager import sessions
+
+    try:
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8", errors="replace"))
+        if isinstance(event, dict):
+            sessions.record(event)
+    except (OSError, ValueError):
+        pass
 
 
 @hook_app.command("install")
@@ -612,6 +856,71 @@ def _print_schedule(health: integrations.ScheduleHealth) -> None:
                 print(f"  {names.get(source, source)} last {what} {at:%a %d %b %H:%M}{detail}")
 
 
+@alerts_app.command("on")
+def alerts_on() -> None:
+    """Check in the background and notify you (Windows). Elsewhere, run `agm alerts watch`."""
+    if platform.system() != "Windows":
+        print("Background alerts are only on Windows so far. Run `agm alerts watch` in a terminal.")
+        raise typer.Exit(1)
+    try:
+        integrations.install_alerts()
+        alerts.deliver("Agent Manager", "Alerts are on.")
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        print(f"Couldn't turn alerts on: {exc}")
+        raise typer.Exit(1) from exc
+    print(
+        f"Alerts are on: checked every {integrations.ALERTS_EVERY_MINUTES} minutes, except in quiet "
+        "hours (`alerts:` in config.yaml). `agm alerts off` turns them off."
+    )
+
+
+@alerts_app.command("off")
+def alerts_off() -> None:
+    """Stop the background checks."""
+    try:
+        print("Alerts are off." if integrations.uninstall_alerts() else "Alerts were not on.")
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"Couldn't turn alerts off: {exc}")
+        raise typer.Exit(1) from exc
+
+
+@alerts_app.command("status")
+def alerts_status() -> None:
+    """Whether alerts are on, and when they last checked."""
+    if platform.system() == "Windows":
+        try:
+            print("Alerts are on." if integrations.alerts_installed() else "Alerts are off.")
+        except (OSError, subprocess.SubprocessError) as exc:
+            print(f"Can't tell whether alerts are on: {exc}")
+    state = alerts.load_state()
+    print(f"Last check: {state.get('checked_at', 'never')}")
+    if state.get("error"):
+        print(f"Last problem: {state['error']}")
+
+
+@alerts_app.command("check")
+def alerts_check(quiet: bool = typer.Option(False, "--quiet", hidden=True)) -> None:
+    """Check once and notify about anything new."""
+    sent = alerts.check()
+    if not quiet:
+        print("\n".join(sent) or "Nothing new.")
+
+
+@alerts_app.command("watch")
+def alerts_watch(
+    every: int = typer.Option(integrations.ALERTS_EVERY_MINUTES, "--every", min=5, help="Minutes."),
+) -> None:
+    """Keep checking until you press Ctrl+C."""
+    print(f"Checking every {every} minutes. Ctrl+C to stop.")
+    try:
+        while True:
+            for line in alerts.check():
+                print(line)
+            time.sleep(every * 60)
+    except KeyboardInterrupt:
+        pass
+
+
 @schedule_app.command("uninstall")
 def schedule_uninstall() -> None:
     """Remove the daily schedule."""
@@ -632,17 +941,17 @@ def mcp_run(ctx: typer.Context) -> None:
 @mcp_app.command("config")
 def mcp_config() -> None:
     """Print an MCP server config snippet for Claude Code, Codex, Antigravity, etc."""
-    agm = Path(sys.executable).with_name("agm.exe" if sys.platform == "win32" else "agm")
-    exe = Path(sys.executable).as_posix()
+    command, *args = integrations.self_argv("mcp")
+    exe = Path(command).as_posix()
     # Plain print: rich would treat [mcp_servers.agent-manager] as a style tag and drop it.
     print(integrations.mcp_config_snippet())
     print(
         "\nClaude Code:\n"
-        f'  claude mcp add --scope user agent-manager -- "{agm}" mcp\n'
+        f"  claude mcp add --scope user agent-manager -- {integrations.self_command('mcp')}\n"
         "\nCodex (~/.codex/config.toml):\n"
         "  [mcp_servers.agent-manager]\n"
         f'  command = "{exe}"\n'
-        '  args = ["-m", "agent_manager", "mcp"]\n'
+        f"  args = {json.dumps(args)}\n"
         "\nAntigravity: paste the JSON above into its MCP settings (mcp_config.json)."
     )
 

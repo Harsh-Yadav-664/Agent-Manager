@@ -309,3 +309,13 @@ def test_dashboard_agent_endpoints(dashboard_url, monkeypatch):
     with pytest.raises(urllib.error.HTTPError) as err:
         request(dashboard_url + "/api/ask", {"prompt": "hi", "agent": "bash"})
     assert err.value.code == 400
+
+
+def test_dashboard_reports_an_unreadable_task_file(dashboard_url):
+    broken = "tasks: ["
+    paths.tasks_file().write_text(broken, encoding="utf-8")
+    for body in (None, {"title": "new"}):
+        with pytest.raises(urllib.error.HTTPError) as err:
+            request(dashboard_url + "/api/tasks", body)
+        assert err.value.code == 503 and "error" in json.loads(err.value.read())
+    assert paths.tasks_file().read_text(encoding="utf-8") == broken

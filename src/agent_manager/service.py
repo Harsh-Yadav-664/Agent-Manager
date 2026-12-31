@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import subprocess
 from dataclasses import asdict
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -12,12 +13,13 @@ from uuid import uuid4
 
 import yaml
 
-from agent_manager import __version__, collector, measure, paths, render, store
+from agent_manager import __version__, collector, integrations, measure, paths, render, store
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.config import Config
 from agent_manager.models import LIVE_FOR, Freshness, ProviderUsage, Quality, Task, now
-from agent_manager.planner import DUE_SOON, Plan, changes, make_plan, task_cost
+from agent_manager.planner import DUE_SOON, LONG_RUNNING, Plan, changes, make_plan, task_cost
+from agent_manager.providers._util import NO_WINDOW
 
 REPO_PLAN_DIR = ".agent-manager"
 
@@ -72,6 +74,8 @@ def _valid_until(
         deadline = t.deadline_dt()
         if t.status != "done" and deadline is not None:
             bounds += [deadline - DUE_SOON, deadline]
+        if t.status == "doing" and t.started_at is not None:
+            bounds.append(t.started_at + LONG_RUNNING)
     return min(b for b in bounds if b > at)
 
 
@@ -147,14 +151,38 @@ def current_plan() -> Plan:
     rebuilds. Raises PlanUnavailable rather than returning an outdated plan.
     """
     plan = load_plan()
-    if (
+    return plan if _still_holds(plan) else build_plan(refresh=False)
+
+
+def _still_holds(plan: Plan | None) -> bool:
+    return (
         plan is not None
         and plan.valid_until is not None
         and plan.generated_at <= now() < plan.valid_until
         and plan.revision == input_revision()
-    ):
-        return plan
-    return build_plan(refresh=False)
+    )
+
+
+def plan_without_waiting() -> tuple[Plan, bool]:
+    """The best plan available at once, and whether some agent is due for another reading.
+
+    Old readings in it are marked as such, as everywhere else.
+    """
+    plan = load_plan()
+    if _still_holds(plan):
+        return plan, False
+    cfg = _load_config()
+    known = {u.provider: u for u in store.load_usage()}
+    at = now()
+    due = any(
+        n not in known or collector.needs_refresh(known[n], at) for n in cfg.enabled_providers()
+    )
+    return replan(), due
+
+
+def read_due_agents() -> None:
+    """Re-read the agents that are due. Slow: it may run their command-line tools."""
+    collector.cached_or_collect(_load_config())
 
 
 def preview_plan() -> Plan:
@@ -213,12 +241,12 @@ class TaskTaken(ValueError):
 
 
 def _check_owner(task: Task, agent: str | None, session: str | None) -> None:
-    if task.status != "doing" or task.agent is None:
+    if task.status != "doing":
         return
-    other_agent = agent is not None and agent != task.agent
+    other_agent = bool(agent and task.agent and agent != task.agent)
     other_session = bool(session and task.session and session != task.session)
     if other_agent or other_session:
-        who = task.agent if other_agent else f"another {task.agent} session"
+        who = task.agent if other_agent else f"another {task.agent or 'agent'} session"
         raise TaskTaken(
             f"'{task.title}' is already being worked on by {who}. If that has stopped, the user "
             "can hand it over (take_over in MCP, --take-over on the command line)."
@@ -233,14 +261,21 @@ def _find(task_id: str) -> Task:
 
 
 def _claim(
-    task_id: str, agent: str | None, session: str | None, take_over: bool
+    task_id: str,
+    agent: str | None,
+    session: str | None,
+    take_over: bool,
+    new_session: bool = False,
 ) -> tuple[Task, Task]:
-    """Make `agent` the one owner of a task, or raise TaskTaken. Returns it before and after."""
+    """Make `agent` the one owner of a task, or raise TaskTaken. Returns it before and after.
+
+    `new_session`: a session is about to be opened, so any session already on the task is another.
+    """
     with store.locked():
         before = _find(task_id)
         agent = agent or before.agent or _assigned_provider(before.id)
         if not take_over:
-            _check_owner(before, agent, session)
+            _check_owner(before, agent, uuid4().hex if new_session else session)
         same = before.status == "doing" and before.agent == agent
         session = session or (before.session if same and not take_over else None)
         # Clear first: `update` skips empty values.
@@ -273,7 +308,7 @@ def open_task(
     """Open an agent on a task in its repo. The task counts as started only if the agent opened."""
     from agent_manager import launcher
 
-    old, task = _claim(task_id, agent, None, take_over)
+    old, task = _claim(task_id, agent, None, take_over, new_session=True)
     try:
         # Read first: the session starts spending straight away.
         before = measure.snapshot(agent, task.tier, config_mod.load())
@@ -288,6 +323,95 @@ def open_task(
         tasks_mod.restore(old)
     replan()
     return result
+
+
+def _git(repo: str, *args: str) -> str:
+    """Read-only git output, or "" when there is none."""
+    try:
+        out = subprocess.run(
+            ["git", "--no-optional-locks", "-c", "core.fsmonitor=false", "-C", repo, *args],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+            creationflags=NO_WINDOW,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.rstrip() if out.returncode == 0 else ""
+
+
+BRIEF_FILES = 30
+
+
+def brief(task: Task) -> str:
+    """What another agent needs to carry on. Only facts we have; file names, never contents."""
+    lines = [f"Continue this unfinished task: {task.title}"]
+    if task.deadline_dt():
+        lines.append(f"Due: {task.deadline}")
+    if task.notes:
+        lines += ["", "Notes:", task.notes]
+    repo = project_folder(task.project)
+    status = _git(repo, "status", "--short", "--branch") if repo else ""
+    if status:
+        branch, *changed = status.splitlines()
+        lines += ["", f"Git branch: {branch.removeprefix('## ')}"]
+        if last := _git(repo, "log", "-1", "--format=%h %s"):
+            lines.append(f"Last commit: {last}")
+        lines.append("Uncommitted changes:" if changed else "No uncommitted changes.")
+        lines += changed[:BRIEF_FILES]
+        if len(changed) > BRIEF_FILES:
+            lines.append(f"... and {len(changed) - BRIEF_FILES} more")
+    who = f"Another agent ({task.agent})" if task.agent else "Another agent"
+    lines += [
+        "",
+        f"{who} worked on this before you. Nothing here says what works: look at the changes and run "
+        "the tests before you edit. Keep its changes unless they are wrong. First tell me in a few "
+        "lines what is done and what is left.",
+    ]
+    return "\n".join(lines)
+
+
+def route_continue(task_id: str, agent: str | None = None) -> dict[str, object]:
+    """Where a task could carry on instead of its current agent, and the brief for it.
+
+    Planned like an ask: it says which planned tasks would lose their place. Changes nothing;
+    `open_task(..., prompt=brief, take_over=True)` does the move.
+    """
+    from agent_manager import launcher
+
+    task = _find(task_id)
+    if not task.open:
+        return {"ok": False, "reasons": [f"'{task.title}' is {task.status}"]}
+    cfg = _load_config()
+    allowed = [
+        a
+        for a in launcher.startable(cfg)
+        if a != task.agent
+        and (not task.agents or a in task.agents)
+        and agent in (None, a)
+        and launcher.find_binary(a)
+    ]
+    if not allowed:
+        return {"ok": False, "reasons": ["no other installed agent may do this task"]}
+    usages = collector.cached_or_collect(cfg)
+    others = [t for t in tasks_mod.load() if t.id != task.id]
+    before = make_plan(cfg, usages, others)
+    moved = task.model_copy(update={"status": "todo", "agent": None, "session": None})
+    route = _ask_option(cfg, usages, others, moved, before, allowed)
+    if route["ok"]:
+        route["brief"] = brief(task)
+        if task.status == "doing":
+            who = cfg.providers[task.agent].display_name if task.agent in cfg.providers else None
+            route["warnings"] = [
+                f"Stop {who or 'the other session'} on this task first, or both will edit the "
+                "same files",
+                *route["warnings"],
+            ]
+    return route
 
 
 def finish_task(
@@ -380,7 +504,7 @@ def _ask_option(
     spare = None if summary.plannable is None else max(0.0, summary.plannable - summary.allocated)
     warnings = []
     if not a.ready:
-        warnings.append(f"{a.provider_name} has no quota left in its 5-hour window")
+        warnings.append(f"{a.provider_name} has no quota left in its {summary.short_name} window")
     if any(x["worse"] for x in affected):
         tight = spare is not None and spare < (a.cost or 0.0)
         room = "" if not tight else f", but only {_fmt_share(spare)} isn't already planned"
@@ -404,7 +528,11 @@ def _ask_option(
 
 
 def route_ask(
-    prompt: str, tier: str = "low", size: str = "S", agent: str | None = None
+    prompt: str,
+    tier: str = "low",
+    size: str = "S",
+    agent: str | None = None,
+    use: str = "ask",
 ) -> dict[str, object]:
     """Pick the agent for a one-off prompt with the same planner rules as tasks.
 
@@ -429,9 +557,11 @@ def route_ask(
         tier=tier,
     )
     before = make_plan(cfg, usages, tasks)
-    wanted = [agent] if agent else [a for a in launcher.AGENTS if a in cfg.enabled_providers()]
+    can = launcher.startable(cfg, use)
+    wanted = [a for a in can if agent in (None, a)]
     if not wanted:
-        return {"ok": False, "reasons": ["no agent is enabled"]}
+        who = "no enabled agent" if agent is None else agent
+        return {"ok": False, "reasons": [f"{who} can be used for this"]}
     # An ask needs the agent's CLI on this machine, however much quota it has.
     left = [a for a in wanted if launcher.find_binary(a)]
     if not left:
@@ -459,10 +589,8 @@ def route_ask(
     if best["needs_confirmation"]:
         others = [
             _ask_option(cfg, usages, tasks, probe, before, [name])
-            for name in launcher.AGENTS
-            if name != best["agent"]
-            and name in cfg.enabled_providers()
-            and launcher.find_binary(name)
+            for name in can
+            if name != best["agent"] and launcher.find_binary(name)
         ]
         best["alternatives"] = [
             {
@@ -481,13 +609,15 @@ def route_ask(
     return best
 
 
-def check_ask(prompt: str, tier: str, agent: str, token: str | None) -> tuple[bool, dict]:
+def check_ask(
+    prompt: str, tier: str, agent: str, token: str | None, use: str = "ask"
+) -> tuple[bool, dict]:
     """Route again right before running. False: the user has to decide on the returned route.
 
     `token` is the decision the user approved. Without one, only an ask that costs no planned
     task its place may run.
     """
-    route = route_ask(prompt, tier=tier, agent=agent)
+    route = route_ask(prompt, tier=tier, agent=agent, use=use)
     if not route["ok"]:
         return False, route
     approved = route["token"] == token if token else not route["needs_confirmation"]
@@ -513,6 +643,34 @@ def reread(provider: str) -> Plan:
     """Read one provider again, after using it, and publish the plan."""
     collector.collect(_load_config(), only=[provider])
     return replan()
+
+
+def report_usage(name: str, report: dict, by: str) -> Plan:
+    """Take usage numbers sent to us. Only for added agents: we read the built-in ones ourselves."""
+    from agent_manager import agents
+    from agent_manager.providers import custom
+
+    cfg = _load_config()
+    agent = agents.resolve(cfg, name)
+    if agent is None:
+        raise KeyError(f"no agent named {name}")
+    if not agents.is_custom(agent):
+        raise ValueError(f"Agent Manager reads {agent} itself")
+    if cfg.providers[agent].kind == "local":
+        raise ValueError(f"{agent} has no limit to report")
+    good = custom.check(report)
+    store.set_report(agent, good.model_dump(mode="json", exclude_none=True), by)
+    return reread(agent)
+
+
+def link_project(repo: Path, project: str) -> list[str]:
+    """Point a repo's agents at the plan and remember the folder. Returns the files changed."""
+    changed = integrations.link_repo(repo, project)
+    with store.locked():
+        links = store.read_json(paths.links_file(), {}) or {}
+        links[project] = str(repo.expanduser().resolve())
+        store.write_json(paths.links_file(), links)
+    return changed
 
 
 def project_folder(project: str) -> str | None:
