@@ -389,9 +389,8 @@ def route_continue(task_id: str, agent: str | None = None) -> dict[str, object]:
     cfg = _load_config()
     allowed = [
         a
-        for a in launcher.AGENTS
-        if a in cfg.enabled_providers()
-        and a != task.agent
+        for a in launcher.startable(cfg)
+        if a != task.agent
         and (not task.agents or a in task.agents)
         and agent in (None, a)
         and launcher.find_binary(a)
@@ -505,7 +504,7 @@ def _ask_option(
     spare = None if summary.plannable is None else max(0.0, summary.plannable - summary.allocated)
     warnings = []
     if not a.ready:
-        warnings.append(f"{a.provider_name} has no quota left in its 5-hour window")
+        warnings.append(f"{a.provider_name} has no quota left in its {summary.short_name} window")
     if any(x["worse"] for x in affected):
         tight = spare is not None and spare < (a.cost or 0.0)
         room = "" if not tight else f", but only {_fmt_share(spare)} isn't already planned"
@@ -529,7 +528,11 @@ def _ask_option(
 
 
 def route_ask(
-    prompt: str, tier: str = "low", size: str = "S", agent: str | None = None
+    prompt: str,
+    tier: str = "low",
+    size: str = "S",
+    agent: str | None = None,
+    use: str = "ask",
 ) -> dict[str, object]:
     """Pick the agent for a one-off prompt with the same planner rules as tasks.
 
@@ -554,9 +557,11 @@ def route_ask(
         tier=tier,
     )
     before = make_plan(cfg, usages, tasks)
-    wanted = [agent] if agent else [a for a in launcher.AGENTS if a in cfg.enabled_providers()]
+    can = launcher.startable(cfg, use)
+    wanted = [a for a in can if agent in (None, a)]
     if not wanted:
-        return {"ok": False, "reasons": ["no agent is enabled"]}
+        who = "no enabled agent" if agent is None else agent
+        return {"ok": False, "reasons": [f"{who} can be used for this"]}
     # An ask needs the agent's CLI on this machine, however much quota it has.
     left = [a for a in wanted if launcher.find_binary(a)]
     if not left:
@@ -584,10 +589,8 @@ def route_ask(
     if best["needs_confirmation"]:
         others = [
             _ask_option(cfg, usages, tasks, probe, before, [name])
-            for name in launcher.AGENTS
-            if name != best["agent"]
-            and name in cfg.enabled_providers()
-            and launcher.find_binary(name)
+            for name in can
+            if name != best["agent"] and launcher.find_binary(name)
         ]
         best["alternatives"] = [
             {
@@ -606,13 +609,15 @@ def route_ask(
     return best
 
 
-def check_ask(prompt: str, tier: str, agent: str, token: str | None) -> tuple[bool, dict]:
+def check_ask(
+    prompt: str, tier: str, agent: str, token: str | None, use: str = "ask"
+) -> tuple[bool, dict]:
     """Route again right before running. False: the user has to decide on the returned route.
 
     `token` is the decision the user approved. Without one, only an ask that costs no planned
     task its place may run.
     """
-    route = route_ask(prompt, tier=tier, agent=agent)
+    route = route_ask(prompt, tier=tier, agent=agent, use=use)
     if not route["ok"]:
         return False, route
     approved = route["token"] == token if token else not route["needs_confirmation"]
@@ -638,6 +643,24 @@ def reread(provider: str) -> Plan:
     """Read one provider again, after using it, and publish the plan."""
     collector.collect(_load_config(), only=[provider])
     return replan()
+
+
+def report_usage(name: str, report: dict, by: str) -> Plan:
+    """Take usage numbers sent to us. Only for added agents: we read the built-in ones ourselves."""
+    from agent_manager import agents
+    from agent_manager.providers import custom
+
+    cfg = _load_config()
+    agent = agents.resolve(cfg, name)
+    if agent is None:
+        raise KeyError(f"no agent named {name}")
+    if not agents.is_custom(agent):
+        raise ValueError(f"Agent Manager reads {agent} itself")
+    if cfg.providers[agent].kind == "local":
+        raise ValueError(f"{agent} has no limit to report")
+    good = custom.check(report)
+    store.set_report(agent, good.model_dump(mode="json", exclude_none=True), by)
+    return reread(agent)
 
 
 def link_project(repo: Path, project: str) -> list[str]:

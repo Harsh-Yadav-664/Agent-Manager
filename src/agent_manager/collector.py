@@ -75,7 +75,9 @@ def collect_one(name: str, cfg: ProviderConfig) -> ProviderUsage:
     usage.kind = cfg.kind
     # No reading and no CLI: nothing says this agent exists here. A desktop app or a manual
     # reading does, so a missing CLI alone is not enough.
-    if not usage.known and name in launcher.AGENTS and launcher.find_binary(name) is None:
+    started_here = name in launcher.AGENTS or cfg.open or cfg.ask
+    no_reading = not usage.known or cfg.kind == "local"
+    if no_reading and started_here and launcher.find_binary(name) is None:
         usage.details["not_here"] = True
     return usage
 

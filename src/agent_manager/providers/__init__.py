@@ -23,9 +23,6 @@ def registry() -> dict[str, Collector]:
 
 
 def collector_for(name: str, cfg: ProviderConfig) -> Collector:
-    from agent_manager.providers import manual
+    from agent_manager.providers import custom
 
-    found = registry().get(name)
-    if found:
-        return found
-    return manual.collect_api if cfg.kind == "api" else manual.collect_subscription
+    return registry().get(name) or custom.collect

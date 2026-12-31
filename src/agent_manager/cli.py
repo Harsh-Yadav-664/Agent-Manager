@@ -19,6 +19,7 @@ from rich.table import Table
 
 from agent_manager import (
     __version__,
+    agents,
     alerts,
     backup,
     collector,
@@ -32,7 +33,7 @@ from agent_manager import (
 from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import Task, now
-from agent_manager.providers.help import fix
+from agent_manager.providers.help import fix, fix_added
 
 app = typer.Typer(
     help="Plan your AI agents' quota around deadlines and priorities.",
@@ -46,7 +47,9 @@ alerts_app = typer.Typer(help="Desktop alerts: limits and deadlines.", no_args_i
 backup_app = typer.Typer(help="Back up and restore your tasks, settings and history.")
 schedule_app = typer.Typer(help="Run `agm plan` daily via the OS scheduler.", no_args_is_help=True)
 mcp_app = typer.Typer(help="MCP server for agents.", invoke_without_command=True)
+agent_app = typer.Typer(help="Add any other agent, model or tool.", no_args_is_help=True)
 app.add_typer(task_app, name="task")
+app.add_typer(agent_app, name="agent")
 app.add_typer(usage_app, name="usage")
 app.add_typer(hook_app, name="hook")
 app.add_typer(schedule_app, name="schedule")
@@ -377,8 +380,14 @@ def doctor() -> None:
     console.print(f"[{color}]schedule[/{color}]: ", end="")
     print(health.message + ("" if health.state == "ok" else " See `agm schedule status`."))
     for u in usages:
-        here = u.provider in launcher.AGENTS and launcher.find_binary(u.provider) is not None
-        if not u.confirmed(now()) and (step := fix(u.provider, u.errors, here)):
+        here = launcher.find_binary(u.provider) is not None
+        if u.confirmed(now()):
+            continue
+        if agents.is_custom(u.provider):
+            step = fix_added(cfg.providers[u.provider], u.errors, here)
+        else:
+            step = fix(u.provider, u.errors, here and u.provider in launcher.AGENTS)
+        if step:
             console.print(f"[yellow]{u.provider}[/yellow]: {step}")
             console.print(f"  By hand: agm usage set {u.provider} --help", style="dim")
 
@@ -393,7 +402,8 @@ def ask(
     yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask, even if planned work moves."),
 ) -> None:
     """Route a one-off prompt to the agent with the most room, and optionally run it."""
-    route = service.route_ask(prompt, tier=tier, agent=agent)
+    use = "open" if open_ and not run else "ask"
+    route = service.route_ask(prompt, tier=tier, agent=agent, use=use)
     if not route.get("ok"):
         console.print("[red]No agent available:[/red] " + "; ".join(route.get("reasons", [])))
         raise typer.Exit(1)
@@ -417,7 +427,7 @@ def ask(
     if (run or open_) and route["needs_confirmation"] and not yes:
         if not typer.confirm("Go ahead anyway?"):
             raise typer.Exit(1)
-        same, _ = service.check_ask(prompt, tier, str(route["agent"]), str(route["token"]))
+        same, _ = service.check_ask(prompt, tier, str(route["agent"]), str(route["token"]), use)
         if not same:
             print("The plan changed while you decided. Nothing was run; ask again.")
             raise typer.Exit(1)
@@ -443,8 +453,10 @@ def open_agent(
 ) -> None:
     """Open an agent in a new terminal window (Windows), optionally on a task."""
     cfg = config_mod.load()
-    if agent not in launcher.AGENTS:
-        raise typer.BadParameter(f"one of {', '.join(launcher.AGENTS)}")
+    agent = agents.resolve(cfg, agent) or agent
+    can = [n for n, p in cfg.providers.items() if agents.can(n, p, "open")]
+    if agent not in can:
+        raise typer.BadParameter(f"one of {', '.join(can)}")
     if task_id:
         task = tasks_mod.find(tasks_mod.load(), task_id)
         if task is None:
@@ -613,11 +625,126 @@ def usage_set(
     console.print(f"Saved manual reading for {provider}.")
 
 
+@usage_app.command("report")
+def usage_report(agent: str) -> None:
+    """Send usage from a script: reads JSON from standard input (docs/ADD_AN_AGENT.md)."""
+    from agent_manager.providers import custom
+
+    paths.ensure_home()
+    try:
+        report = custom.parse(sys.stdin.read().lstrip("\ufeff"))
+        service.report_usage(agent, report.model_dump(mode="json", exclude_none=True), "script")
+    except (KeyError, ValueError) as exc:
+        print(exc.args[0] if isinstance(exc, KeyError) else exc, file=sys.stderr)
+        raise typer.Exit(1) from exc
+    print(f"Saved usage for {agent}.")
+
+
 @usage_app.command("clear")
 def usage_clear(provider: str) -> None:
     """Remove a manual reading."""
     store.clear_manual(provider)
     console.print(f"Cleared manual reading for {provider}.")
+
+
+# ------------------------------------------------------------------ added agents
+
+
+def _show_definition(d: agents.Definition) -> None:
+    models = ", ".join(f"{k}: {v}" for k, v in d.models.items())
+    for label, value in (
+        ("Name", d.name),
+        ("Kind", d.kind),
+        ("Models", models),
+        ("Opens with", d.open),
+        ("Asks with", d.ask),
+        ("Reads usage with", d.usage),
+    ):
+        if value:
+            print(f"  {label}: {value}")
+
+
+@agent_app.command("list")
+def agent_list() -> None:
+    """Every agent, and the ready-made ones you can add."""
+    cfg = config_mod.load()
+    for name, p in cfg.providers.items():
+        kind = "added" if agents.is_custom(name) else "built in"
+        print(f"{name:<16} {p.display_name or name} ({kind}{'' if p.enabled else ', off'})")
+    print("\nReady-made: " + ", ".join(agents.PRESETS))
+    print("Add one: agm agent add --preset ollama. Any other: agm agent add --help")
+
+
+@agent_app.command("add")
+def agent_add(
+    name: str | None = typer.Argument(None, help="What to call it."),
+    preset: str | None = typer.Option(None, help="Start from a ready-made one."),
+    file: Path | None = typer.Option(None, "--file", help="Start from a shared agent."),
+    kind: str | None = typer.Option(None, help="subscription | api | local (no limit)"),
+    model: list[str] = typer.Option([], help="low=NAME, mid=NAME or high=NAME (repeatable)."),
+    open_: str | None = typer.Option(None, "--open", help='"tool --model {model} {prompt}"'),
+    ask_: str | None = typer.Option(None, "--ask", help="One question; must not change files."),
+    usage: str | None = typer.Option(None, help="Command that prints usage as JSON."),
+    budget: float | None = typer.Option(None, help="Monthly budget in USD (api)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Don't ask before saving."),
+) -> None:
+    """Add an agent, model or tool that isn't built in."""
+    try:
+        if preset is not None and preset not in agents.PRESETS:
+            raise ValueError(f"ready-made agents: {', '.join(agents.PRESETS)}")
+        base: dict = {}
+        if preset:
+            base = agents.PRESETS[preset].model_dump(exclude_none=True)
+        elif file:
+            shared = agents.parse_shared(file.read_text(encoding="utf-8-sig"))
+            base = shared.model_dump(exclude_none=True)
+        given = dict(name=name, kind=kind, open=open_, ask=ask_, usage=usage)
+        given["monthly_budget_usd"] = budget
+        base.update({k: v for k, v in given.items() if v is not None})
+        for entry in model:
+            tier, sep, value = entry.partition("=")
+            if not sep:
+                raise ValueError("write a model as low=NAME, mid=NAME or high=NAME")
+            base["models"] = {**base.get("models", {}), tier: value}
+        if not base.get("name"):
+            raise ValueError("give it a name")
+        definition = agents.Definition.model_validate(base)
+        _show_definition(definition)
+        if not yes and not typer.confirm("Add this agent?"):
+            raise typer.Exit(1)
+        paths.ensure_home()
+        config_mod.write_default()
+        added = agents.save(definition)
+    except ValidationError as exc:
+        print(agents.plain(exc), file=sys.stderr)
+        raise typer.Exit(1) from exc
+    except (ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        raise typer.Exit(1) from exc
+    service.reread(added)
+    print(f"Added {definition.name} as '{added}'.")
+
+
+@agent_app.command("remove")
+def agent_remove(name: str) -> None:
+    """Remove an agent you added."""
+    try:
+        agents.remove(agents.resolve(config_mod.load(), name) or name)
+    except (KeyError, ValueError) as exc:
+        print(exc.args[0], file=sys.stderr)
+        raise typer.Exit(1) from exc
+    service.replan()
+    print(f"Removed {name}.")
+
+
+@agent_app.command("share")
+def agent_share(name: str) -> None:
+    """Print an agent you added, for someone else to add with --file."""
+    try:
+        print(agents.shared(agents.resolve(config_mod.load(), name) or name), end="")
+    except (KeyError, ValueError) as exc:
+        print(exc.args[0], file=sys.stderr)
+        raise typer.Exit(1) from exc
 
 
 # ------------------------------------------------------------------ hooks

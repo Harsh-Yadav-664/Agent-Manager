@@ -264,3 +264,25 @@ def clear_manual(provider: str) -> None:
     cur = read_json(paths.manual_usage_file(), {}) or {}
     cur.pop(provider, None)
     write_json(paths.manual_usage_file(), cur)
+
+
+# ---------------------------------------------------------------- reported usage
+
+
+def set_report(provider: str, report: dict[str, Any], by: str) -> None:
+    """What a script (`by="script"`) or the agent itself (`by="agent"`) says is used."""
+    with locked():
+        cur = read_json(paths.reported_usage_file(), {}) or {}
+        cur[provider] = {"report": report, "by": by, "at": now().isoformat()}
+        write_json(paths.reported_usage_file(), cur)
+
+
+def get_report(provider: str) -> dict[str, Any] | None:
+    return (read_json(paths.reported_usage_file(), {}) or {}).get(provider)
+
+
+def clear_report(provider: str) -> None:
+    with locked():
+        cur = read_json(paths.reported_usage_file(), {}) or {}
+        if cur.pop(provider, None) is not None:
+            write_json(paths.reported_usage_file(), cur)

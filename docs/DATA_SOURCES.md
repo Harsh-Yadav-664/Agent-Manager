@@ -84,6 +84,17 @@ Google states that third-party access with a personal Antigravity login is not p
 API providers are converted to the same "fraction of budget used + reset time" shape as
 subscriptions (reset = start of next month), so one planner handles both.
 
+## Agents people add themselves
+
+| # | Source | Quality | Notes |
+|---|---|---|---|
+| 1 | The usage command the user set | exact | Run without a shell every 10 minutes; prints the JSON in [ADD_AN_AGENT.md](ADD_AN_AGENT.md) |
+| 2 | `agm usage report` from the user's script | exact | The newer of this, 3 and 4 is used |
+| 3 | MCP tool `report_usage` | estimated | The agent's own word, which it may have made up, so it never confirms work |
+| 4 | Manual | manual | |
+
+`local` agents have no limit: they cost nothing in the plan and only need their program to be found.
+
 ## Final fallback
 
 If every source for a provider fails, the provider stays usable with quality `unknown`:

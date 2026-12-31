@@ -19,6 +19,7 @@ import yaml
 from pydantic import ValidationError
 
 from agent_manager import (
+    agents,
     appstate,
     backup,
     integrations,
@@ -182,6 +183,17 @@ def _manual(b: dict[str, Any]) -> None:
     store.set_manual(agent, data)
 
 
+def _agent_save(b: dict[str, Any]) -> dict[str, Any]:
+    definition = agents.Definition.model_validate(b.get("agent") or {})
+    name = agents.save(definition, str(b["id"]) if b.get("id") else None)
+    reader.start(everything=True)
+    return {"id": name}
+
+
+def _agent_parse(b: dict[str, Any]) -> dict[str, Any]:
+    return agents.parse_shared(str(b.get("text") or "")).model_dump(exclude_none=True)
+
+
 def _backup(b: dict[str, Any]) -> dict[str, Any]:
     with store.locked():
         return {"name": backup.create()}
@@ -231,6 +243,10 @@ ACTIONS: dict[str, Callable[[dict[str, Any]], Any]] = {
     "/api/connect": lambda b: {"message": integrations.connect(str(b.get("agent")))},
     "/api/manual": _manual,
     "/api/backup": _backup,
+    "/api/agent/save": _agent_save,
+    "/api/agent/parse": _agent_parse,
+    "/api/agent/remove": lambda b: agents.remove(str(b.get("id"))),
+    "/api/agent/share": lambda b: {"text": agents.shared(str(b.get("id")))},
     "/api/restore": _restore,
     "/api/show": _show,
     "/api/quit": _quit,
@@ -243,6 +259,8 @@ def plain(exc: Exception) -> str:
     """A pydantic error as one readable line; other errors as they are."""
     if isinstance(exc, ValidationError):
         first = exc.errors()[0]
+        if exc.title == "Definition":
+            return agents.plain(exc)
         where = " ".join(str(x).replace("_", " ") for x in first["loc"][-2:])
         return f"{where}: {first['msg']}".removeprefix(": ")
     return str(exc)
@@ -341,7 +359,7 @@ class Handler(BaseHTTPRequestHandler):
             with _lock:
                 if self.path == "/api/refresh":
                     agent = self._body().get("agent")
-                    one = agent in launcher.AGENTS
+                    one = agent in config_mod.load().enabled_providers()
                     plan = service.reread(agent) if one else service.refresh_plan()
                     return self._json(plan.model_dump(mode="json"))
                 if self.path == "/api/tasks":
@@ -387,16 +405,18 @@ class Handler(BaseHTTPRequestHandler):
         b = self._body()
         prompt = str(b.get("prompt") or "").strip()
         tier = b.get("tier") if b.get("tier") in ("low", "mid", "high") else "low"
-        agent = b.get("agent") if b.get("agent") in launcher.AGENTS else None
+        use = "ask" if self.path == "/api/ask" or b.get("use") == "ask" else "open"
         try:
+            can = launcher.startable(config_mod.load(), use)
+            agent = b.get("agent") if b.get("agent") in can else None
             if self.path == "/api/route":
-                return self._json(service.route_ask(prompt, tier=tier, agent=agent))
+                return self._json(service.route_ask(prompt, tier=tier, agent=agent, use=use))
             if self.path == "/api/continue":  # a preview; /api/open does the move
                 return self._json(service.route_continue(str(b.get("task_id")), agent))
             if self.path == "/api/ask":
                 if not prompt or agent is None:
                     return self._json({"error": "prompt and agent are required"}, 400)
-                approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
+                approved, route = service.check_ask(prompt, tier, agent, b.get("token"), use)
                 if not approved:
                     return self._decide(route)
                 result = launcher.run_headless(agent, route["model"], prompt)
@@ -413,7 +433,7 @@ class Handler(BaseHTTPRequestHandler):
                     )
                 return self._json(launcher.as_dict(result))
             if prompt:
-                approved, route = service.check_ask(prompt, tier, agent, b.get("token"))
+                approved, route = service.check_ask(prompt, tier, agent, b.get("token"), use)
                 if not approved:
                     return self._decide(route)
                 model = route["model"]

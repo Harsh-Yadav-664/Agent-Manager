@@ -4,10 +4,27 @@ from __future__ import annotations
 
 import re
 
+from agent_manager.config import ProviderConfig
+
 NAMES = {"claude": "Claude Code", "codex": "Codex", "antigravity": "Antigravity"}
 # What each program prints when it answered but in a form this version doesn't know.
 NEW_WORDING = ("had no usage lines", "had no quota entries")
 CODEX_LOGIN = re.compile(r"log ?in|sign ?in|auth|unauthorized", re.I)
+
+
+def fix_added(cfg: ProviderConfig, errors: list[str], installed: bool) -> str | None:
+    """The same for an agent the user added."""
+    command = cfg.open or cfg.ask
+    if command and not installed:
+        return (
+            f"{command.split()[0]} wasn't found on this computer. Install it, or edit its command."
+        )
+    if errors:
+        return f"Its usage couldn't be read. The {errors[0]}"
+    if cfg.usage:
+        return None
+    how = "Enter usage by hand" if cfg.kind != "api" else "Enter what you've spent by hand"
+    return f"{how}, or give it a usage command, so the plan knows what it has left."
 
 
 def fix(agent: str, errors: list[str], installed: bool) -> str | None:

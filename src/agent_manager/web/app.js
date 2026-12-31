@@ -21,7 +21,7 @@ function span(ms) {
 }
 const until = (iso) => span(new Date(iso) - Date.now());
 const ago = (iso) => Date.now() - new Date(iso) < 9e4 ? "just now" : span(Date.now() - new Date(iso)) + " ago";
-const clock = (iso) => new Date(iso).toLocaleString([], { weekday: "short", hour: "numeric", minute: "2-digit" });
+const clock = (iso) => new Date(iso).toLocaleString([], { ...(new Date(iso) - Date.now() > 6 * 864e5 ? { day: "numeric", month: "short" } : { weekday: "short" }), hour: "numeric", minute: "2-digit" });
 const localDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 function dueText(deadline) {
   if (!deadline) return "";
@@ -83,6 +83,7 @@ async function change(path, body, said) {
 }
 const placed = () => new Map([...state.plan.today, ...state.plan.this_window].map((a) => [a.task_id, a]));
 const deferred = () => new Map(state.plan.deferred.map((a) => [a.task_id, a]));
+const kindOf = (agent) => state.plan?.providers.find((p) => p.provider === agent)?.kind;
 const nameOf = (agent) => (state.plan?.providers.find((p) => p.provider === agent)?.name || agent).replace(/ \(.*/, "");
 
 // ------------------------------------------------------------------ pieces
@@ -92,7 +93,7 @@ function due(t) {
 }
 function taskRow(t, big) {
   const a = placed().get(t.id), d = deferred().get(t.id), doing = t.status === "doing";
-  const cost = a?.cost != null && `about ${pct(a.cost)} of its ${/month/.test(a.launch || "") ? "month" : "week"}`;
+  const cost = a?.cost > 0 && `about ${pct(a.cost)} of its ${kindOf(a.provider) === "api" ? "month" : "week"}`;
   const facts = [t.project !== "general" && t.project, PRIORITY[t.priority] !== "Normal" && PRIORITY[t.priority], SIZES[t.size]].filter(Boolean).join(" · ");
   const where = t.status === "done" ? `Finished ${t.done_at ? ago(t.done_at) : ""}` : t.status === "blocked" ? "Blocked"
     : doing && a ? `${nameOf(a.provider)} is on it${a.started_at ? ", started " + ago(a.started_at) : ""}`
@@ -103,7 +104,7 @@ function taskRow(t, big) {
     d && h`<p class="warn">Doesn't fit: ${d.reasons.join("; ") || "no agent is available"}.</p>`,
     t.notes && (big || t.status === "blocked") && h`<p>${t.notes}</p>`,
   ];
-  const can = a && AGENTS.includes(a.provider);
+  const can = a?.can_open;
   const button = t.status === "done" ? h`<button data-do="status" data-id="${t.id}" data-to="todo">Reopen</button>`
     : t.status === "blocked" ? h`<button data-do="status" data-id="${t.id}" data-to="todo">Unblock</button>`
     : doing ? h`<button class="main" data-do="status" data-id="${t.id}" data-to="done">Done</button>`
@@ -125,10 +126,11 @@ function freshness(p) {
   return { exact: "", estimated: "estimated", manual: "entered by you", unknown: "no reading" }[p.quality] ?? "";
 }
 function week(p) {
+  if (p.kind === "local") return h`<li class="week"><span class="name">${p.name.replace(/ \(.*/, "")}</span><span class="sub">Runs on this computer, no limit</span></li>`;
   const known = p.used != null && p.freshness !== "reset-unverified", used = Math.min(1, p.used ?? 0), left = 1 - used;
   const plan = known ? Math.min(left, p.allocated) : 0, keep = known ? Math.max(0, Math.min(left - plan, left - (p.plannable ?? left))) : 0;
   const says = `${pct(used)} used, ${pct(plan)} planned, ${pct(keep)} kept free`;
-  const sub = [freshness(p), p.short_used != null && p.freshness === "current" && (p.short_used >= .995 ? `5-hour limit reached, back ${clock(p.short_resets_at)}` : `5-hour limit ${pct(p.short_used)} used`)].filter(Boolean).join(" · ");
+  const sub = [freshness(p), p.short_used != null && p.freshness === "current" && (p.short_used >= .995 ? `${p.short_name === "daily" ? "Daily" : "5-hour"} limit reached${p.short_resets_at ? ", back " + clock(p.short_resets_at) : ""}` : `${p.short_name === "daily" ? "Daily" : "5-hour"} limit ${pct(p.short_used)} used`)].filter(Boolean).join(" · ");
   return h`<li class="week"><span class="name">${p.name.replace(/ \(.*/, "")}</span>
     <div class="bar ${known ? "" : "none"} ${used >= .995 ? "full" : ""}" role="img" aria-label="${known ? says : "No reading"}" title="${known ? says : ""}">${known && h`<i class="used" style="width:${used * 100}%"></i><i class="plan" style="width:${plan * 100}%"></i><i class="keep" style="width:${keep * 100}%"></i>`}</div>
     <span class="left"><b>${known ? pct(left) : "?"}</b> left</span>
@@ -216,22 +218,23 @@ const screens = {
     const by = new Map((state.plan?.providers || []).map((p) => [p.provider, p]));
     const card = (a) => {
       const p = by.get(a.agent), c = app.config.providers[a.agent], known = p && p.used != null;
-      const row = (w) => h`<div class="share windows"><span>${w.name === "weekly" ? "This week" : w.name === "5h" ? "5 hours" : w.name === "monthly" ? "This month" : w.label}</span><div class="plainbar ${w.used >= .995 ? "full" : w.used >= .85 ? "hot" : ""}"><i style="width:${Math.min(1, w.used) * 100}%"></i></div><span class="dim">${pct(1 - Math.min(1, w.used))} left</span></div>`;
-      return h`<div class="box"><div class="top"><div><h2>${a.name}</h2><p class="dim small">${!a.enabled ? "Off: gets no tasks" : state.refreshing && p?.freshness !== "current" ? "Reading…" : known ? [{ exact: "Read from " + a.name.replace(/ \(.*/, "") + " itself", estimated: "Estimated from local logs", manual: "Entered by you" }[p.quality], p.fetched_at && ago(p.fetched_at), p.resets_at && "resets " + clock(p.resets_at)].filter(Boolean).join(" · ") : a.kind === "api" ? "No spend reading yet" : a.installed ? "Installed, but no reading yet" : "Not found on this computer"}</p></div>
+      const row = (w) => h`<div class="share windows"><span>${w.name === "weekly" ? "This week" : w.name === "5h" ? "5 hours" : w.name === "daily" ? "Today" : w.name === "monthly" ? "This month" : w.label}</span><div class="plainbar ${w.used >= .995 ? "full" : w.used >= .85 ? "hot" : ""}"><i style="width:${Math.min(1, w.used) * 100}%"></i></div><span class="dim">${pct(1 - Math.min(1, w.used))} left</span></div>`;
+      return h`<div class="box"><div class="top"><div><h2>${a.name}</h2><p class="dim small">${!a.enabled ? "Off: gets no tasks" : state.refreshing && p?.freshness !== "current" ? "Reading…" : a.kind === "local" && (a.installed || !a.has_command) ? "Runs on this computer, no limit" : known && a.kind !== "local" ? [p.source === "agent report" ? "Reported by the agent, not verified" : p.source === "usage report" ? "Reported by your script" : p.source === "usage command" ? "Read with its usage command" : { exact: "Read from " + a.name.replace(/ \(.*/, "") + " itself", estimated: "Estimated from local logs", manual: "Entered by you" }[p.quality], p.fetched_at && ago(p.fetched_at), p.resets_at && "resets " + clock(p.resets_at)].filter(Boolean).join(" · ") : a.kind === "api" ? "No spend reading yet" : a.installed || !a.has_command ? (a.custom ? "Added by you, no reading yet" : "Installed, but no reading yet") : "Not found on this computer"}</p></div>
           <label class="switch"><span class="sr">Use</span><input type="checkbox" aria-label="Use ${a.name}" ${a.enabled ? new Html("checked") : ""} data-change="provider" data-name="${a.agent}" data-key="enabled"></label></div>
-        ${a.enabled && h`${a.fix && !state.refreshing && h`<p class="warn">${a.fix}</p>`}${known && h`<div style="display:grid;gap:9px">${p.windows.map(row)}</div>`}
+        ${a.enabled && h`${a.fix && !state.refreshing && h`<p class="warn">${a.fix}</p>`}${known && a.kind !== "local" && h`<div style="display:grid;gap:9px">${p.windows.map(row)}</div>`}
           ${a.problems.length > 0 && !known && h`<details><summary>Details</summary><pre class="copy">${a.problems.join("\n")}</pre></details>`}
-          <div class="line">${a.installed && h`<button data-do="launch" data-agent="${a.agent}">Open</button>`}${a.can_connect && a.installed && (a.connected ? h`<span class="tag on">Reads your plan</span>` : h`<button data-do="connect" data-agent="${a.agent}">Let it read the plan</button>`)}<button class="quiet" data-do="manual" data-agent="${a.agent}">Enter usage by hand</button>${a.manual && h`<button class="quiet" data-do="unmanual" data-agent="${a.agent}">Clear what I entered</button>`}</div>
+          <div class="line">${a.installed && a.can_open && h`<button data-do="launch" data-agent="${a.agent}">Open</button>`}${a.can_connect && a.installed && (a.connected ? h`<span class="tag on">Reads your plan</span>` : h`<button data-do="connect" data-agent="${a.agent}">Let it read the plan</button>`)}${a.custom && h`<button data-do="tellAgent" data-agent="${a.agent}">Let it read the plan</button>`}${a.kind !== "local" && h`<button class="quiet" data-do="manual" data-agent="${a.agent}">Enter usage by hand</button>`}${a.manual && h`<button class="quiet" data-do="unmanual" data-agent="${a.agent}">Clear what I entered</button>`}</div>
           <details><summary>Limits and models</summary><div class="pair"><label class="f">Most the plan may use<span class="unit"><input type="number" min="0" max="100" value="${c.share_pct}" data-change="provider" data-name="${a.agent}" data-key="share_pct">%</span></label>
             ${a.kind === "api" && h`<label class="f">Monthly budget<span class="unit">$<input type="number" min="0" value="${c.monthly_budget_usd ?? ""}" data-change="provider" data-name="${a.agent}" data-key="monthly_budget_usd"></span></label>`}
-            ${Object.entries(TIERS).map(([k, l]) => h`<label class="f">${l} model<input value="${c.models[k] || ""}" data-change="model" data-name="${a.agent}" data-key="${k}"></label>`)}</div></details>`}</div>`;
+            ${Object.entries(TIERS).map(([k, l]) => h`<label class="f">${l} model<input value="${c.models[k] || ""}" data-change="model" data-name="${a.agent}" data-key="${k}"></label>`)}</div></details>`}
+        ${a.custom && h`<div class="line"><button class="quiet" data-do="editAgent" data-agent="${a.agent}">Edit</button><button class="quiet" data-do="shareAgent" data-agent="${a.agent}">Share</button><button class="quiet danger" data-do="removeAgent" data-agent="${a.agent}">Remove</button></div>`}</div>`;
     };
-    const main = app.agents.filter((a) => a.kind !== "api" || a.enabled), apis = app.agents.filter((a) => a.kind === "api" && !a.enabled);
-    return h`<div class="page">${head("Agents", "What each one has left, and how much of it the plan may use.", h`<button data-do="refresh" ${state.refreshing ? new Html("disabled") : ""}>${state.refreshing ? "Reading…" : "Read again"}</button>`)}${main.map(card)}
+    const main = app.agents.filter((a) => a.kind !== "api" || a.enabled || a.custom), apis = app.agents.filter((a) => a.kind === "api" && !a.enabled && !a.custom);
+    return h`<div class="page">${head("Agents", "What each one has left, and how much of it the plan may use.", h`<div class="line"><button data-do="refresh" ${state.refreshing ? new Html("disabled") : ""}>${state.refreshing ? "Reading…" : "Read again"}</button><button class="main" data-do="addAgent">Add an agent</button></div>`)}${main.map(card)}
       ${apis.length > 0 && h`<section><details><summary>Pay-as-you-go APIs</summary>${apis.map(card)}</details></section>`}</div>`;
   },
   ask() {
-    const from = (state.plan?.providers || []).filter((p) => AGENTS.includes(p.provider));
+    const from = (state.plan?.providers || []).filter((p) => p.can_ask);
     return h`<div class="page">${head("Ask", "For a quick question. It goes to the agent that can spare the quota, and can read but not change files.")}
       <div class="box"><textarea id="prompt" rows="5" aria-label="Your question" placeholder="What do you want to know?">${ask.prompt}</textarea>
         <div class="line"><div class="seg" role="group" aria-label="Model">${Object.entries(TIERS).map(([k, l]) => h`<button data-do="tier" data-to="${k}" aria-pressed="${k === ask.tier}">${l}</button>`)}</div>
@@ -362,7 +365,7 @@ async function launch(body) {
 async function sendAsk(path) {
   const prompt = ask.prompt.trim();
   if (!prompt) { $("#prompt").focus(); return null; }
-  const body = { prompt, tier: ask.tier, agent: ask.agent || undefined };
+  const body = { prompt, tier: ask.tier, agent: ask.agent || undefined, use: path === "/api/ask" ? "ask" : "open" };
   let route = await api("/api/route", body);
   for (let tries = 0; tries < 3; tries++) {
     if (!route.ok) throw new Error("No agent can take this: " + route.reasons.join("; "));
@@ -428,6 +431,31 @@ const actions = {
     if (await change("/api/link", { project: d.name, repo }, "Linked")) { await loadApp(); draw(); }
   },
   async connect(d) { toast("Connecting…"); await api("/api/connect", { agent: d.agent }); await loadApp(); draw(); toast(`${nameOf(d.agent)} can read your plan in new sessions`); },
+  async addAgent() {
+    const ready = Object.entries(app.presets).filter(([, p]) => !app.agents.some((a) => a.name === p.name));
+    const r = await dialog(h`<h2>Add an agent</h2><p class="dim">Any coding tool, model or paid API you use. It gets its own place in the plan.</p>
+      <div class="choices">${ready.map(([k, p]) => h`<button value="${k}">${p.name}</button>`)}<button value="other">Something else</button><button value="shared">Someone shared one with me</button></div>`, [CANCEL]);
+    if (!r) return;
+    if (r.choice !== "shared") return agentForm(app.presets[r.choice] || {});
+    const s = await dialog(h`<h2>Paste what they shared</h2><label class="f">You'll see its commands before anything is added<textarea name="text" rows="8" required></textarea></label>`, [CANCEL, { label: "Look at it", value: "yes", look: "main" }]);
+    if (s?.choice === "yes") await agentForm(await api("/api/agent/parse", { text: s.data.get("text") }), null, true);
+  },
+  async editAgent(d) { const c = app.config.providers[d.agent]; await agentForm({ ...c, name: c.display_name || d.agent }, d.agent); },
+  async shareAgent(d) {
+    const { text } = await api("/api/agent/share", { id: d.agent });
+    const r = await dialog(h`<h2>Share ${nameOf(d.agent)}</h2><p class="dim">Send this to someone who has Agent Manager. They paste it under “Add an agent”. Your usage, budget and tasks aren't in it.</p><pre>${text}</pre>`, [{ label: "Close", value: "", look: "quiet" }, { label: "Copy", value: "yes", look: "main" }]);
+    if (r) await copy(text);
+  },
+  async removeAgent(d) {
+    if (!await confirmed(`Remove ${nameOf(d.agent)}?`, h`<p>It gets no more tasks. Tasks that only it could do are open to every agent again. The tool itself isn't touched.</p>`, "Remove", "danger")) return;
+    if (await change("/api/agent/remove", { id: d.agent }, "Removed")) { await loadApp(); draw(); }
+  },
+  async tellAgent(d) {
+    const c = app.config.providers[d.agent], own = /^copilot(\s|$)/.test(c.open || "") && `copilot mcp add agent-manager -- ${app.mcp_command}`;
+    const r = await dialog(h`<h2>Let ${nameOf(d.agent)} read the plan</h2><p>1. ${own ? "Run this once in a terminal:" : "Paste this into its MCP settings. The exact place differs per tool, so check its help."}</p><pre>${own || app.mcp_config}</pre>
+      <p>2. Then tell it: “Use Agent Manager. Your agent name is ${d.agent}.” It can pick up tasks, report them done and say how much it has used.</p>`, [{ label: "Close", value: "", look: "quiet" }, { label: "Copy", value: "yes", look: "main" }]);
+    if (r) await copy(own || app.mcp_config);
+  },
   async manual(d) {
     const api$ = app.config.providers[d.agent].kind === "api";
     const r = await dialog(h`<h2>How much is used?</h2><p class="dim">Use this when the automatic reading doesn't work. It counts for 24 hours.</p>${api$ ? h`<label class="f">Spent this month in USD<input name="spent_usd" type="number" min="0" step="0.01" required></label>` : h`<div class="pair"><label class="f">Used this week, %<input name="weekly_pct" type="number" min="0" max="100" required></label><label class="f">Week resets<input name="weekly_resets_at" type="datetime-local"></label></div><div class="pair"><label class="f">Used of the 5-hour limit, %<input name="five_hour_pct" type="number" min="0" max="100"></label><label class="f">5-hour limit resets<input name="five_hour_resets_at" type="datetime-local"></label></div>`}`, [CANCEL, { label: "Save", value: "yes", look: "main" }]);
@@ -447,6 +475,35 @@ const actions = {
     setup = 0; location.hash = "today"; await load(true); if (failed.length) toast(failed[0]);
   },
 };
+/** Add or change an agent. After a mistake the form comes back as it was filled in. */
+async function agentForm(a, id, shared) {
+  let said = "";
+  for (;;) {
+    const text = (name, label, value, hint, more = "") => h`<label class="f">${label}<input name="${name}" value="${value || ""}" maxlength="500" spellcheck="false" ${new Html(more)}>${hint && h`<span class="hint small">${hint}</span>`}</label>`;
+    const r = await dialog(h`<h2>${id ? "Edit " + a.name : shared ? "Add this agent?" : a.name ? "Add " + a.name : "Add an agent"}</h2>${said && h`<p class="bad" role="alert">${said}</p>`}
+      ${shared && h`<p class="warn">Agent Manager will run the commands below on this computer. Only add it if you trust who sent it.</p>`}
+      ${text("name", "Name", a.name, "", "required")}
+      <label class="f">How do you pay for it?<select name="kind">${[["subscription", "Subscription with a limit that resets"], ["api", "Pay for what I use"], ["local", "Nothing, it runs on this computer"]].map(([k, l]) => h`<option value="${k}" ${k === (a.kind || "subscription") ? new Html("selected") : ""}>${l}</option>`)}</select></label>
+      <label class="f" data-only="api">Monthly budget in USD<input name="monthly_budget_usd" type="number" min="1" step="any" value="${a.monthly_budget_usd ?? ""}"></label>
+      ${text("open", "Command that starts it", a.open, "Leave empty for a website or app you open yourself. {model}, {prompt} and {folder} are filled in for you.")}
+      <div class="f"><span class="dim small">Its model names. Fill in only the kinds of work it is good enough for; all empty means any work.</span><div class="pair">${Object.entries(TIERS).map(([k, l]) => text("model_" + k, l, a.models?.[k]))}</div></div>
+      <details ${a.ask || a.usage ? new Html("open") : ""}><summary>More: quick questions and automatic usage</summary><div style="display:grid;gap:15px;margin-top:12px">
+        ${text("ask", "Command that answers one question", a.ask, "Must not change files. The question is typed in, or goes where {prompt} is.")}
+        ${text("usage", "Command that prints its usage", a.usage, "Runs every 10 minutes. The format is in the guide.")}
+        <p class="small"><a href="https://github.com/Harsh-Yadav-664/Agent-Manager/blob/main/docs/ADD_AN_AGENT.md" target="_blank" rel="noopener">Guide for connecting a tool</a></p></div></details>`,
+      [CANCEL, { label: id ? "Save" : "Add", value: "yes", look: "main" }], (form) => {
+        const show = () => form.querySelectorAll("[data-only]").forEach((el) => { el.hidden = el.dataset.only !== form.elements.kind.value; });
+        form.elements.kind.addEventListener("change", show); show();
+      });
+    if (r?.choice !== "yes") return;
+    const f = Object.fromEntries(r.data);
+    a = { name: f.name, kind: f.kind, open: f.open, ask: f.ask, usage: f.usage, models: Object.fromEntries(Object.keys(TIERS).map((k) => [k, f["model_" + k]])) };
+    if (f.kind === "api" && f.monthly_budget_usd) a.monthly_budget_usd = Number(f.monthly_budget_usd);
+    try { await api("/api/agent/save", { id: id || undefined, agent: a }); } catch (e) { said = e.message[0].toUpperCase() + e.message.slice(1) + "."; continue; }
+    await load(true); await loadApp(); draw(); toast(id ? "Saved" : `${a.name} is in your plan`);
+    return;
+  }
+}
 async function copy(text) { try { await navigator.clipboard.writeText(text); toast("Copied"); } catch { toast("Couldn't copy. Select the text instead."); } }
 async function save(body, said = "Saved") { const ok = await change("/api/settings", body); await loadApp(); draw(); if (ok) toast(said); }
 

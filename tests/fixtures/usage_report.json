@@ -1,0 +1,6 @@
+{
+  "windows": [
+    {"name": "monthly", "used": 120, "limit": 300, "resets_at": "2027-01-01T00:00:00Z"},
+    {"name": "daily", "used_pct": 90}
+  ]
+}

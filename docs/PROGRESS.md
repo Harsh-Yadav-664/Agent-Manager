@@ -16,7 +16,7 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 ## Now
 
 - Release A and B (R01–R13) are on `claude/project-thread-enxw05` (PR 1). `claude/project-thread-xqbsoi`
-  (PR 2) builds on it with Release C and the desktop app (Release D). Both await the owner's review;
+  (PR 2) builds on it with Release C, the desktop app (Release D) and agents people add themselves (Release E). Both await the owner's review;
   merge PR 1 first.
 - **Next: D7** (needs the laptop), then C4. Failing scenario for C4: a Codex task that ran next to other Codex work gets the default cost,
   although its session log holds token counts and percentages.
@@ -52,6 +52,14 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - [x] **R13** Two processes can't lose each other's edits; a running task has one owner and keeps its
       agent. `tests/test_ownership.py`
 - [x] **R08** Move one flexible task before deferring a task only one agent can do. `tests/test_moves.py`
+
+## Release E: any agent
+
+- [x] **E1** Add, edit, share and remove any agent, model or tool, in the app and with `agm agent`. Its
+      commands run without a shell. `tests/test_agents.py`
+- [x] **E2** Usage from a command, a script, MCP or by hand. `tests/test_agents.py`
+- [x] **E3** Unknown tools can connect themselves over MCP, without setting commands.
+- [ ] **E4** Try a ready-made agent with a signed-in account; add usage commands for the popular ones.
 
 ## Release C: see trouble in time
 
@@ -122,6 +130,9 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 - **A flexible task moves only if nobody loses.** At most 60 trial plans; no placed task may end up worse.
 - **A brief holds facts, not claims.** It never says what works, never includes file contents, and is
   shown before anything opens. Moving a session's full history is left to the agents' own tools.
+- **Only the user sets commands.** An added agent's commands come from the app, the CLI or config.yaml,
+  and a shared one is shown before it is saved. Nothing sent over MCP may set or change one.
+- **An agent's own usage report never confirms work.** It may be made up; a script's or command's isn't.
 - **Users never have to protect their own data.** `store.locked()` makes a backup before the first change of
   a day or version. File formats only gain optional fields; anything else needs a migration with a test.
 - **One attempt, one charge.** The ledger key is task, attempt and provider; the last report wins.
@@ -148,6 +159,9 @@ public, so product, pricing and competitor notes stay in the owner's private roa
 
 ## Log
 
+- 2026-12-31: Release E. 12 browser steps with a stand-in tool. Preset commands were checked against docs
+  and `--help` (Copilot 1.0.129, OpenCode 1.19.6), never signed in. Cursor is left out: its CLI docs now
+  redirect to Grok Build. Gemini CLI is left out: Google replaced it with Antigravity's.
 - 2026-12-30: Release D. Checked in a browser with 29 click-through steps at 1280 px and screenshots at
   390 px; the window itself is checked by the Windows build.
 - 2026-12-30: First live check on the owner's laptop. Claude Code 2.1.358 words `/usage` differently, so

@@ -56,4 +56,4 @@ project status so any agent can pick up without chat history.
 - Fully automatic agent sessions (v0.2 can open a session or run a read-only one-off ask; see IDEAS.md).
 - LLM-assisted task sizing.
 - Phone app with the same screens. (The Windows tray app and notifications are built.)
-- More providers: Cursor, Copilot, Gemini CLI, OpenRouter.
+- Automatic usage for more tools. Any tool can already be added by hand: [ADD_AN_AGENT.md](ADD_AN_AGENT.md).

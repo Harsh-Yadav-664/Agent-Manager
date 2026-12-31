@@ -106,9 +106,18 @@ claude mcp add agent-manager -- agm mcp
 | `get_plan(project?)` | The plan as Markdown |
 | `get_budget()` | Remaining quota per agent |
 | `add_task(...)` | Add a task |
+| `connect_agent(name, kind?)` | A tool we don't know adds itself, once you agree |
+| `report_usage(agent, windows?, spent_usd?)` | An added agent says how much it has used |
 
 Only the planner writes the plan. Agents read it and report back, so nobody pays tokens to
 re-explain what changed.
+
+### Use something else?
+
+Add any other coding agent, local model or paid API on the Agents screen or with `agm agent add`. GitHub
+Copilot, OpenCode, Aider, Grok Build and Ollama are ready-made. Tools can report their own usage with a
+command, a script or MCP, and you can share an agent you set up as a small text.
+See [docs/ADD_AN_AGENT.md](docs/ADD_AN_AGENT.md).
 
 ## Where the numbers come from
 
@@ -174,7 +183,9 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 | `agm open <agent> [--task ID]` | Open an agent in a new terminal (in the task's repo) |
 | `agm next [-a codex] [--later]` | Next task that can start now; `--later` also offers work planned for later |
 | `agm start / done / block <id>` | Update a task (learns its real cost) |
+| `agm agent list / add / share / remove` | Any other agent, model or tool |
 | `agm usage [set/clear]` | Show or enter usage |
+| `agm usage report <agent>` | Take usage from a script, as JSON on standard input |
 | `agm doctor` | Check every data source and how to fix it |
 | `agm link <repo> -P <project>` | Wire a repo's agents to the plan |
 | `agm hook install claude` | Claude Code status line hook (keeps your existing one) |
@@ -199,7 +210,7 @@ Tasks live in `~/.agent-manager/tasks.yaml`. You can edit that file by hand or u
 ## Roadmap
 
 Team mode (shared budgets, per-developer caps, hosted dashboard), an API routing proxy
-(LiteLLM / OpenRouter), more agents (Cursor, Copilot, Gemini CLI) and a phone app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
+(LiteLLM / OpenRouter), automatic usage for more agents and a phone app. See [docs/SPEC.md](docs/SPEC.md), and [docs/IDEAS.md](docs/IDEAS.md) for research
 and ideas not built yet (multiple accounts per tool, smarter quick-ask routing, ...).
 
 ## Development

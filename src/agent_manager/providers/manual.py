@@ -48,11 +48,3 @@ def from_manual(name: str, cfg: ProviderConfig) -> ProviderUsage | None:
 
 def unknown(name: str, cfg: ProviderConfig, errors: list[str] | None = None) -> ProviderUsage:
     return ProviderUsage(provider=name, kind=cfg.kind, quality=Quality.UNKNOWN, errors=errors or [])
-
-
-def collect_subscription(name: str, cfg: ProviderConfig) -> ProviderUsage:
-    return from_manual(name, cfg) or unknown(name, cfg, ["no automatic source for this provider"])
-
-
-def collect_api(name: str, cfg: ProviderConfig) -> ProviderUsage:
-    return from_manual(name, cfg) or unknown(name, cfg, ["no automatic source for this provider"])

@@ -24,6 +24,10 @@ class ProviderConfig(BaseModel):
     models: dict[str, str] = Field(default_factory=dict)
     # launch hint, {model} is replaced, e.g. "claude --model {model}"
     launch: str | None = None
+    # Agents people add themselves (see agents.py). One command line each, run without a shell.
+    open: str | None = None  # start a session: {model}, {prompt} and {folder} are filled in
+    ask: str | None = None  # one question, answered without changing files: {model}, {prompt}
+    usage: str | None = None  # prints how much is used, as in docs/ADD_AN_AGENT.md
     # subscription-only
     allow_oauth_probe: bool = False  # Claude: opt-in, see docs/DATA_SOURCES.md
     use_cli: bool = True  # read usage from the vendor CLI (claude/agy /usage) when apps are closed

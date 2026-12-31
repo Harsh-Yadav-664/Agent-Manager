@@ -49,6 +49,37 @@ def _set(target: MutableMapping, allowed: set[str], values: Any, where: str) -> 
             target[key] = value
 
 
+def _load() -> MutableMapping:
+    path = paths.config_file()
+    text = path.read_text(encoding="utf-8") if path.exists() else config_mod.DEFAULT_CONFIG_YAML
+    try:
+        doc = _yaml().load(text)
+    except YAMLError as exc:
+        raise ValueError(f"config.yaml has a mistake in it: {exc}") from exc
+    return doc if isinstance(doc, MutableMapping) else _yaml().load("version: 1\n")
+
+
+def set_agent(name: str, fields: dict[str, Any] | None) -> Config:
+    """Write an added agent, or remove it with None. `agents.py` checks the fields first."""
+    with store.locked():
+        doc = _load()
+        providers = _child(doc, "providers")
+        if fields is None:
+            providers.pop(name, None)
+            for project in (doc.get("projects") or {}).values():
+                if isinstance(project, MutableMapping) and name in (
+                    project.get("preferred_agents") or []
+                ):
+                    project["preferred_agents"].remove(name)
+        else:
+            _set(_child(providers, name), set(fields), fields, name)
+        out = io.StringIO()
+        _yaml().dump(doc, out)
+        config_mod.parse(out.getvalue())
+        store.write_text(paths.config_file(), out.getvalue())
+    return config_mod.load()
+
+
 def update(changes: dict[str, Any]) -> Config:
     """Apply `{"week": {...}, "providers": {"claude": {...}}, "projects": {"app": {...}}}`.
 
@@ -57,13 +88,7 @@ def update(changes: dict[str, Any]) -> Config:
     """
     with store.locked():
         path = paths.config_file()
-        text = path.read_text(encoding="utf-8") if path.exists() else config_mod.DEFAULT_CONFIG_YAML
-        try:
-            doc = _yaml().load(text)
-        except YAMLError as exc:
-            raise ValueError(f"config.yaml has a mistake in it: {exc}") from exc
-        if not isinstance(doc, MutableMapping):
-            doc = _yaml().load("version: 1\n")
+        doc = _load()
         removed: list[str] = []
         for section, values in changes.items():
             if section in SECTIONS:

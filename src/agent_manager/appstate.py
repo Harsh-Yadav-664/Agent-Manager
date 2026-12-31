@@ -10,6 +10,7 @@ from typing import Any
 
 from agent_manager import (
     __version__,
+    agents,
     backup,
     integrations,
     launcher,
@@ -22,7 +23,7 @@ from agent_manager import config as config_mod
 from agent_manager import tasks as tasks_mod
 from agent_manager.models import now
 from agent_manager.providers._util import cli_probes_enabled
-from agent_manager.providers.help import fix
+from agent_manager.providers.help import fix, fix_added
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "AgentManager"
@@ -121,21 +122,34 @@ def set_alerts(on: bool) -> None:
 def info() -> dict[str, Any]:
     cfg = config_mod.load()
     readings = {u.provider: u for u in store.load_usage()}
-    agents = []
+    rows = []
     for name, p in cfg.providers.items():
         u = readings.get(name)
-        installed = name in launcher.AGENTS and launcher.find_binary(name) is not None
-        agents.append(
+        custom = agents.is_custom(name)
+        can_open, can_ask = agents.can(name, p, "open"), agents.can(name, p, "ask")
+        has_command = can_open or can_ask
+        installed = has_command and launcher.find_binary(name) is not None
+        errors = u.errors if u else []
+        lost = custom and has_command and not installed
+        if not lost and (u is None or u.confirmed(now())):
+            step = None
+        else:
+            step = fix_added(p, errors, installed) if custom else fix(name, errors, installed)
+        rows.append(
             {
                 "agent": name,
                 "name": p.display_name or name,
                 "kind": p.kind,
                 "enabled": p.enabled,
                 "installed": installed,
+                "custom": custom,
+                "has_command": has_command,
+                "can_open": can_open,
+                "can_ask": can_ask,
                 "can_connect": name in ("claude", "codex"),
                 "connected": integrations.connected(name),
-                "problems": u.errors if u else [],
-                "fix": None if u is None or u.confirmed(now()) else fix(name, u.errors, installed),
+                "problems": errors,
+                "fix": step,
                 "manual": store.get_manual(name) is not None,
             }
         )
@@ -150,9 +164,12 @@ def info() -> dict[str, Any]:
         "watching": sessions.watching(),
         "data_folder": str(paths.home()),
         "backups": list(reversed(backup.names())),
-        "agents": agents,
+        "agents": rows,
+        "presets": {k: d.model_dump(exclude_none=True) for k, d in agents.PRESETS.items()},
+        "report_command": integrations.self_command("usage", "report"),
         "config": cfg.model_dump(mode="json"),
         "mcp_config": integrations.mcp_config_snippet(),
+        "mcp_command": integrations.self_command("mcp"),
     }
 
 
