@@ -413,3 +413,11 @@ def test_npm_style_cmd_files_work_without_a_prompt_argument(home, tmp_path, monk
     r = launcher.run_headless(name, None, "a & calc")
     assert r.ok and r.output == "a & calc"
     assert launcher.interactive_command(name, str(tool), None, "a & calc") == [str(tool)]
+
+
+@pytest.mark.parametrize("value", [1e11, 1e300, -1e18, float("nan"), float("inf")])
+def test_impossible_times_are_no_time(value):
+    from agent_manager.providers._util import parse_time
+
+    at = parse_time(value)
+    assert at is None or at.year > 3000  # only Windows refuses the first one

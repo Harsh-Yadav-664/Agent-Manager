@@ -53,7 +53,7 @@ Without a reading, the plan still gives the agent work, but marks it unconfirmed
 
 - `windows`: one per limit. `name` is `5h`, `daily`, `weekly` or `monthly`; or give `hours`.
 - `used_pct` (0 to 100), or `used` and `limit` in any unit.
-- `resets_at`: ISO 8601 or Unix seconds. Optional, but the plan is much better with it.
+- `resets_at`: ISO 8601 (UTC if it has no offset) or Unix seconds. Optional, but the plan is much better with it.
 - `spent_usd`: this month's spending, for `api`. It's compared with the monthly budget you set.
 - Give `windows`, `spent_usd` or both. Other fields are ignored.
 

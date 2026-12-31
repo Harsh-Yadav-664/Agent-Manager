@@ -54,7 +54,6 @@ class ReportedWindow(BaseModel):
         at = parse_time(v)
         if at is None:
             raise ValueError("use an ISO 8601 time or Unix seconds")
-        at = at if at.tzinfo else at.astimezone()
         if abs(at - now()) > FURTHEST:
             raise ValueError("that reset is more than a year away")
         return at
